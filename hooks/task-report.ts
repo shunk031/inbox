@@ -44,7 +44,7 @@ function doneTargetsTask(rawTaskId: unknown, text: string, taskId: string): bool
   if (typeof rawTaskId === 'string' && rawTaskId.trim() === taskId) return true
   const escaped = escapeRegExp(taskId)
   return (
-    new RegExp(`^DONE\\s+(?:\\[)?${escaped}(?:\\])?(?:$|[\\s:：—–\\-)])`, 'i').test(text) ||
+    new RegExp(`^DONE\\s+(?:\\[${escaped}\\]|${escaped})(?:$|[\\s:：—–)])`, 'i').test(text) ||
     new RegExp(`(?:^|\\s)task_id=${escaped}(?:$|[\\s,;)])`, 'i').test(text)
   )
 }
@@ -62,7 +62,7 @@ function taskStatusChangedAt(task: ReportTask): number {
 }
 
 const isNewerReport = (prev: TaskOwnerReport | undefined, at: number, seq: number): boolean =>
-  !prev || (seq !== prev.seq ? seq > prev.seq : at >= prev.at)
+  !prev || (at !== prev.at ? at > prev.at : seq >= prev.seq)
 
 export function taskOwnerReports(
   tree: readonly ReportTask[],

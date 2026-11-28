@@ -8806,7 +8806,7 @@ function doneTargetsTask(rawTaskId, text, taskId) {
   if (typeof rawTaskId === "string" && rawTaskId.trim() === taskId)
     return true;
   const escaped = escapeRegExp(taskId);
-  return new RegExp(`^DONE\\s+(?:\\[)?${escaped}(?:\\])?(?:$|[\\s:\uFF1A\u2014\u2013\\-)])`, "i").test(text) || new RegExp(`(?:^|\\s)task_id=${escaped}(?:$|[\\s,;)])`, "i").test(text);
+  return new RegExp(`^DONE\\s+(?:\\[${escaped}\\]|${escaped})(?:$|[\\s:\uFF1A\u2014\u2013)])`, "i").test(text) || new RegExp(`(?:^|\\s)task_id=${escaped}(?:$|[\\s,;)])`, "i").test(text);
 }
 function taskStatusChangedAt(task) {
   if (typeof task.changedAt === "number" && Number.isFinite(task.changedAt))
@@ -8821,7 +8821,7 @@ function taskStatusChangedAt(task) {
     return Math.max(at, event.at);
   }, Number.NEGATIVE_INFINITY) ?? Number.NEGATIVE_INFINITY;
 }
-var isNewerReport = (prev, at, seq) => !prev || (seq !== prev.seq ? seq > prev.seq : at >= prev.at);
+var isNewerReport = (prev, at, seq) => !prev || (at !== prev.at ? at > prev.at : seq >= prev.seq);
 function taskOwnerReports(tree, queue, patrolOwners = []) {
   const latest = new Map;
   const latestTargetedDone = new Map;

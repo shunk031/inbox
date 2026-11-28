@@ -134,4 +134,23 @@ test('picks up plain root messages, ignores patrol system lines, and only auto-c
   }
   expect(taskTreeWithReports([tasks[0]!], blockedQueue)[0]?.status).toBe('waits-on-other')
   expect(taskTreeWithReports([reconfirmed], blockedQueue)[0]?.status).toBe('working')
+
+  // Queue rotation (lower seq with newer timestamp) and unsequenced (seq === 0) records still win.
+  const rotated = queue(
+    { seq: 50, t: 100, kind: 'message', from: 'root-a', text: 'STATUS old before rotation' },
+    { seq: 1, t: 200, kind: 'message', from: 'root-a', text: 'STATUS after rotation' },
+    { t: 250, kind: 'message', from: 'root-a', text: 'STATUS unsequenced newest' },
+  )
+  expect(taskOwnerReports([tasks[0]!], rotated).umbrella?.line).toBe('STATUS unsequenced newest')
+
+  // Hyphenated task-ID prefix does not falsely match a shorter prefix task ID.
+  const prefixTasks = [
+    { ...owner('sub', 'root-b'), status: 'working', history: [{ at: 1_000, source: 'agent', kind: 'created' }] },
+    { ...owner('sub-item', 'root-b'), status: 'working', history: [{ at: 1_000, source: 'agent', kind: 'created' }] },
+  ] as TaskTree
+  const prefixDone = queue({ seq: 1, t: 20, kind: 'message', from: 'root-b', text: 'DONE sub-item: shipped' })
+  expect(taskTreeWithReports(prefixTasks, prefixDone).map(t => [t.id, t.status])).toEqual([
+    ['sub', 'working'],
+    ['sub-item', 'done'],
+  ])
 })

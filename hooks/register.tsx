@@ -2278,12 +2278,14 @@ async function applyConversation(
     )) === id
   if (!isLoading()) return
   if (saved !== null) await bringBack($, parent ?? saved.session, isLoading, parent !== undefined)
-  if (isLoading() && isFresh && saved !== null && !saved.session && !parent)
+  if (isLoading() && isFresh && saved && !saved.session && !parent) {
+    const owner = currentOwner()
     await taskProjection?.applyHandoff(
       id,
-      async () => (await read($, SESSION)).taskTree.length > 0,
-      t => commit($, currentOwner(), s => withHandoffTree(s, t)),
+      async () => !isLoading() || (await read($, SESSION)).taskTree.length > 0,
+      t => (isLoading() ? commit($, owner, s => withHandoffTree(s, t)) : Promise.resolve()),
     )
+  }
   const { ledger, presence } = await read($, SESSION)
   const needsCatchUp = needsSessionCatchUp(isBlankLedger(ledger), presence, isUnread, turns)
   if (!isLoading()) return
