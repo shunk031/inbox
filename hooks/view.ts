@@ -1,5 +1,6 @@
 import type { Ledger, LastAction, RowNote, Turns, Closed, ClosedFinding, Item, TaskTree, Finding } from '../types'
 import { closedAt, reopenFinding, reopenItem, closedState } from './ledger-close'
+import { isUnreconciledQuestionReply } from './ask-match'
 import { questionNumbers } from './inbox-text'
 import { capitalized } from './press-labels'
 import { baseName } from './open-targets'
@@ -238,7 +239,11 @@ export function inboxView({
         closedAs: 'handled',
       }
 
-    return isHandedOff(last, turns) ? { is: 'handedOff' } : { is: 'open' }
+    const openItem = ledger.items.find(i => i.id === id)
+
+    return isHandedOff(last, turns) || isUnreconciledQuestionReply(openItem, last)
+      ? { is: 'handedOff' }
+      : { is: 'open' }
   }
   const rowOf = (
     row: Omit<

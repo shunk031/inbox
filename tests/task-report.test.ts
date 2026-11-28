@@ -153,4 +153,15 @@ test('picks up plain root messages, ignores patrol system lines, and only auto-c
     ['sub', 'working'],
     ['sub-item', 'done'],
   ])
+
+  // Queue records with from === "meta" (case-insensitive) never attach to or promote meta-owned tasks.
+  const metaTasks = [
+    { ...owner('meta-task', 'meta'), status: 'queued', history: [{ at: 1_000, source: 'agent', kind: 'created' }] },
+  ] as TaskTree
+  const spoofedMeta = queue(
+    { seq: 1, t: 20, kind: 'message', from: 'meta', text: 'STATUS: misrouted worker update' },
+    { seq: 2, t: 30, kind: 'message', from: 'META', text: 'BLOCKED: misrouted uppercase' },
+  )
+  expect(taskOwnerReports(metaTasks, spoofedMeta)).toEqual({})
+  expect(taskTreeWithReports(metaTasks, spoofedMeta)[0]?.status).toBe('queued')
 })

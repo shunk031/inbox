@@ -254,7 +254,16 @@ function recommendedOption(options, rec) {
 var QUESTION_WORD = /^\s*(?:what|why|how|which|where|who)\b/i;
 function isQuestionBack(answer, options) {
   const text = answer.trim();
-  return text.endsWith("?") && (QUESTION_WORD.test(text) || recommendedOption(options, text) === null);
+  return /[?\uFF1F]$/.test(text) && (QUESTION_WORD.test(text) || recommendedOption(options, text) === null);
+}
+function isUnreconciledQuestionReply(item, last) {
+  if (item?.kind !== "question")
+    return false;
+  if (last?.action !== "type" || !last.reply?.trim() || last.delivery?.state === "failed")
+    return false;
+  if (item.reportedAt !== undefined && item.reportedAt > last.at)
+    return false;
+  return !isQuestionBack(last.reply, item.options);
 }
 var FILLER = new Set([
   "the",
@@ -3360,8 +3369,9 @@ function answerNote(ledger, text) {
   }
   return lines.length === 0 ? null : ["inbox: the user's message answers these open items from your earlier replies:", ...lines].join(NL5);
 }
-function itemLine(item) {
-  return `- ${item.label ? `(${item.label}) ` : ""}${describe(item)} (close id: ${item.id})`;
+function itemLine(item, last) {
+  const replyNote = isUnreconciledQuestionReply(item, last) ? `; user replied ${JSON.stringify(clipLabel(last.reply.trim(), 80))} \u2014 still open; close with close tool if answered, redirected, or deferred` : "";
+  return `- ${item.label ? `(${item.label}) ` : ""}${describe(item)}${replyNote} (close id: ${item.id})`;
 }
 function findingLine(finding) {
   return `- ${finding.kind}: ${finding.title} (close id: ${finding.id})`;
@@ -3383,7 +3393,7 @@ function statusFocusLines(ledger) {
   return focus ? [`Working on: ${focus}`] : [];
 }
 var CLOSE_ID_RULE = "A close id is only for the close tool. Never write one in a reply.";
-function inboxText(host, ledger, isOpen, taskTree = [], taskStatusMismatches = [], taskFacts = {}) {
+function inboxText(host, ledger, isOpen, taskTree = [], taskStatusMismatches = [], taskFacts = {}, lastActions = {}) {
   const findings = ledger.findings.filter((f) => !f.feedOwned && !f.sourceManaged && f.kind !== "progress");
   const taskById = new Map(taskTree.map((task) => [task.id, task]));
   const mismatches = taskStatusMismatches.flatMap((mismatch) => {
@@ -3402,7 +3412,7 @@ function inboxText(host, ledger, isOpen, taskTree = [], taskStatusMismatches = [
   if (promptItems(ledger).length > 0) {
     out.push("Waiting on the user:");
     for (const item of promptItems(ledger))
-      out.push(itemLine(item));
+      out.push(itemLine(item, lastActions[item.id]));
   } else {
     out.push("Nothing is waiting on the user.");
   }
@@ -3434,12 +3444,12 @@ function closedText(closed) {
   ].join(NL5);
 }
 var TOLD_NOTHING = { inbox: null, closed: [] };
-function promptNotes(host, ledger, prompt, told, taskTree = [], taskStatusMismatches = [], taskFacts = {}) {
+function promptNotes(host, ledger, prompt, told, taskTree = [], taskStatusMismatches = [], taskFacts = {}, lastActions = {}) {
   const notes = [];
   const answer = prompt.isPress ? null : answerNote(ledger, prompt.text);
   if (answer)
     notes.push(answer);
-  const inbox = inboxText(host, ledger, prompt.isOpen, taskTree, taskStatusMismatches, taskFacts);
+  const inbox = inboxText(host, ledger, prompt.isOpen, taskTree, taskStatusMismatches, taskFacts, lastActions);
   const toldClosed = new Set(told.closed);
   const closed = closedText(ledger.closed.filter((d) => !toldClosed.has(d.id)));
   const hasUnrecorded = ledger.unrecordedDecisions.length > 0;
@@ -4913,7 +4923,7 @@ function pressUnderWaySince(f) {
     return f.at;
   return f?.is === "local" && f.result.state === "pending" ? f.result.at : null;
 }
-function feedbackOf(id, last, note, turns, now, reportedAt) {
+function feedbackOf(id, last, note, turns, now, reportedAt, keepHandedOff = false) {
   const result = last?.result;
   if (note && now - note.at < SETTLED_MS && note.at >= Math.max(last?.at ?? 0, result?.at ?? 0))
     return { is: "note", note: note.note, at: note.at };
@@ -4937,7 +4947,7 @@ function feedbackOf(id, last, note, turns, now, reportedAt) {
     return { is: "sending", label: deliveryLabel("sending", last.text, last.reply), at: last.at };
   if (isUnreported)
     return { is: "noComparison", at: last.at };
-  if (!isAwaiting && !isPrRowId(id) && isFoldingPress(id, last))
+  if (!isAwaiting && !keepHandedOff && !isPrRowId(id) && isFoldingPress(id, last))
     return { is: "stillOpen", at: last.at };
   const isHandedStep = last.kind === "handoff" && last.action.startsWith("step-");
   return {
@@ -4951,7 +4961,7 @@ function feedbackOf(id, last, note, turns, now, reportedAt) {
 function feedbackIn(id, state, last, note, turns, now, reportedAt) {
   if (state.is === "settled")
     return null;
-  const f = feedbackOf(id, last, note, turns, now, reportedAt);
+  const f = feedbackOf(id, last, note, turns, now, reportedAt, state.is === "handedOff");
   if (state.is !== "held")
     return f;
   const isFailedReply = f?.is === "notSent" && last?.action === "type" && last.at >= state.at;
@@ -7709,7 +7719,8 @@ function inboxView({
         delivery: pendingDeliveryAt(last, now),
         closedAs: "handled"
       };
-    return isHandedOff(last, turns) ? { is: "handedOff" } : { is: "open" };
+    const openItem = ledger.items.find((i) => i.id === id);
+    return isHandedOff(last, turns) || isUnreconciledQuestionReply(openItem, last) ? { is: "handedOff" } : { is: "open" };
   };
   const rowOf = (row) => {
     const state = stateOf(row.id);
@@ -8840,7 +8851,8 @@ function taskOwnerReports(tree, queue, patrolOwners = []) {
         continue;
       const from = r.from.trim();
       const text = r.text.trim();
-      if (!from || !text || from === "patrol")
+      const senderKey = from.toLowerCase();
+      if (!from || !text || senderKey === "patrol" || senderKey === "meta")
         continue;
       const rawKind = typeof r.kind === "string" ? r.kind.trim() : "";
       if (rawKind && PATROL_SYSTEM_KINDS.has(rawKind.toLowerCase()))
@@ -10549,8 +10561,7 @@ function timelineLine(line, plan, isSelected, d) {
     const second = `     ${s.timelineChip(row.tone, row.statusLabel)}${ownerText}${toggle ? `  ${s.dim(`${toggle.key ?? ""} ${toggle.label}`)}` : ""}`;
     const titleRest = titleLines.slice(1).map((text) => `${" ".repeat(visibleLength(lead))}${s.tone(row.tone, s.bold(text))}`);
     const warnings = row.warnings.flatMap((warning) => wrapTimelineText(warning, Math.max(1, width - 8)).map((text, index) => `${" ".repeat(index === 0 ? 5 : 8)}${index === 0 ? `${s.tone("error", "\u26A0")} ` : ""}${text}`));
-    const report = row.reportLine ? wrapTimelineText(row.reportLine, Math.max(1, width - 8)).map((text, index) => `${" ".repeat(index === 0 ? 5 : 8)}${text}`) : [];
-    return [first, ...titleRest, second, ...warnings, ...report.map((text) => s.dim(text))].map((text) => s.timelineRow(fit(text, width), row.alternate));
+    return [first, ...titleRest, second, ...warnings].map((text) => s.timelineRow(fit(text, width), row.alternate));
   }
   const { selected } = plan;
   const row = selected.row;
@@ -12433,7 +12444,7 @@ function startTurn(s) {
 }
 function recordPrompt(host, s, text, isOpen, sentBy, taskFacts = {}) {
   const ledger = { ...s.ledger, turn: s.ledger.turn + 1 };
-  const r = promptNotes(host, ledger, { text, isPress: sentBy !== null, isOpen }, s.told, s.taskTree, s.taskStatusMismatches, taskFacts);
+  const r = promptNotes(host, ledger, { text, isPress: sentBy !== null, isOpen }, s.told, s.taskTree, s.taskStatusMismatches, taskFacts, s.lastActions);
   const person = s.turn.person === null ? text : `${s.turn.person}
 
 ${text}`;

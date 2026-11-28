@@ -2,6 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { CLAUDE_CODE } from '../hooks/model-text'
 import { recorded } from '../hooks/session-presses'
+import { recordPrompt } from '../hooks/session-turns'
 import { sessionView } from '../hooks/session-view'
 import { press, wakeAfterSettle } from '../hooks/host-press'
 import { ANSWER_HOLD_MS, NO_HOLDS, SETTLED_MS } from '../hooks/timing'
@@ -193,4 +194,72 @@ test('a typed question back goes to the agent as a question about the ask, and t
     'Re "Which cache should the API use?": Redis?',
   ])
   expect((await host.read()).ledger.items.map(i => i.id)).toEqual([id])
+})
+
+test('a full-width Japanese question back stays open and unfolds after the agent replies, while a non-question reply stays folded and warns the agent', async () => {
+  let clock = 1_000_000
+  const sent: string[] = []
+  const scripted = fakeHost(async () => null).host
+  const host = {
+    ...scripted,
+    now: () => clock,
+    deliver: async (_s: unknown, text: string) => {
+      sent.push(text)
+      return { state: 'accepted' as const, queuedId: null }
+    },
+  }
+  const q1 = { kind: 'question', ask: 'Should we keep the check?', options: ['a: Remove', 'b: Keep'] }
+  const q2 = { kind: 'question', ask: 'Which model should run?', options: ['a: Fast', 'b: Deep'] }
+  await host.update(s => recorded(CLAUDE_CODE, s, 'record', q1, clock, TOOL_FIELDS).state)
+  await host.update(s => recorded(CLAUDE_CODE, s, 'record', q2, clock, TOOL_FIELDS).state)
+  const [id1, id2] = (await host.read()).ledger.items.map(i => i.id)
+
+  // Full-width Japanese question back on q1, and non-question redirect on q2.
+  clock += 100
+  await press(host, { action: 'type', id: id1!, text: 'なぜこの検査があるのですか？' }, false, NO_HOLDS)
+  await press(host, { action: 'type', id: id2!, text: 'Consult the reviewer first' }, false, NO_HOLDS)
+
+  expect(sent[0]).toContain('About this question you asked me: なぜこの検査があるのですか？')
+  expect(sent[1]).toBe('Re "Which model should run?": Consult the reviewer first')
+
+  // Simulate the agent receiving both replies and finishing a turn without closing either question.
+  clock += 10_000
+  await host.update(s => ({
+    ...s,
+    lastActions: Object.fromEntries(
+      Object.entries(s.lastActions).map(([k, v]) => [k, { ...v, delivery: { state: 'arrived' as const } }]),
+    ),
+    presence: {
+      ...s.presence,
+      turnsStarted: s.presence.turnsStarted + 1,
+      turnsApplied: s.presence.turnsStarted + 1,
+    },
+  }))
+
+  const afterTurn = await host.read()
+  const view = sessionView(afterTurn, clock, host.settleWindowMs, NO_HOLDS)
+  const row1 = view.needsYou.questions.find(r => r.id === id1)
+  const row2 = view.needsYou.questions.find(r => r.id === id2)
+
+  // Clarifying question back unfolds back to open so the user can pick an option.
+  expect(row1?.state).toEqual({ is: 'open' })
+  // Non-question typed reply stays folded as handedOff with its reply label so options cannot be misclicked.
+  expect(row2?.state).toEqual({ is: 'handedOff' })
+  expect(row2?.feedback).toMatchObject({ is: 'done', label: 'Replied: Consult the reviewer first' })
+
+  // Next prompt reminds the agent about the unreconciled typed reply on q2 (not q1).
+  const { notes } = recordPrompt(CLAUDE_CODE, afterTurn, 'next turn', true, null)
+  const inboxNote = notes.join('\n')
+  expect(inboxNote).toContain('user replied "Consult the reviewer first" — still open; close with close tool')
+  expect(inboxNote).not.toContain('user replied "なぜこの検査があるのですか？"')
+
+  // Explicitly updating q2 via record after the reply re-opens it.
+  clock += 1_000
+  await host.update(
+    s => recorded(CLAUDE_CODE, s, 'record', { ...q2, context: 'Reviewer answered' }, clock, TOOL_FIELDS).state,
+  )
+  const reopened = sessionView(await host.read(), clock, host.settleWindowMs, NO_HOLDS).needsYou.questions.find(
+    r => r.id === id2,
+  )
+  expect(reopened?.state).toEqual({ is: 'open' })
 })
