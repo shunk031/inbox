@@ -14986,9 +14986,8 @@ var HERDR_PROMPT_COMMAND = "INBOX_HERDR_PROMPT_COMMAND";
 var HERDR_PROMPT_TIMEOUT_MS = 5000;
 async function runHerdrPromptIfEmpty(run, command, pane, text) {
   if (!command?.trim() || !pane?.trim())
-    return false;
-  const result = await run([command.trim(), pane.trim(), text], { cwd: "/", timeoutMs: HERDR_PROMPT_TIMEOUT_MS });
-  return result.code === 0;
+    return Promise.resolve(false);
+  return run([command.trim(), pane.trim(), text], { cwd: "/", timeoutMs: HERDR_PROMPT_TIMEOUT_MS }).then((result) => result.code === 0);
 }
 
 // src/commands.ts

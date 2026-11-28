@@ -5813,9 +5813,10 @@ async function readRollout(path, cwd, currentTurnId) {
 var HERDR_PROMPT_COMMAND = "INBOX_HERDR_PROMPT_COMMAND";
 var HERDR_PROMPT_TIMEOUT_MS = 5e3;
 async function runHerdrPromptIfEmpty(run2, command, pane, text2) {
-  if (!command?.trim() || !pane?.trim()) return false;
-  const result = await run2([command.trim(), pane.trim(), text2], { cwd: "/", timeoutMs: HERDR_PROMPT_TIMEOUT_MS });
-  return result.code === 0;
+  if (!command?.trim() || !pane?.trim()) return Promise.resolve(false);
+  return run2([command.trim(), pane.trim(), text2], { cwd: "/", timeoutMs: HERDR_PROMPT_TIMEOUT_MS }).then(
+    (result) => result.code === 0
+  );
 }
 
 // src/update.ts

@@ -64,6 +64,7 @@ import {
   waitsOnDelegate,
 } from './children'
 import { CATCH_UP_CALL, isRecordedItemsOnly, runUpdates } from './session-host'
+import type { Ask, CatchUpReply, SessionHost } from './session-host'
 import { heardCall } from './call-record'
 import { fetchPrs as fetchSessionPrs, fetchTaskOwnerFacts, isPrFetchDue, taskPrUrls } from './host-prs'
 import { tabPrs, type FetchAsk } from './pr-fetch'
@@ -72,7 +73,6 @@ import { refreshStatus, type StatusCall, type StatusRecords, type RecordFiles } 
 import { upgradedTimelineDetailOpen, upgradedTimelineFolded, upgradedTimelineSelection } from './timeline-state'
 import { startPress, wakeAfterSettle as wakeSessionAfterSettle } from './host-press'
 import { abortAnswerPressWaits, releaseAnswerInPress, retryDeferredAnswers, withAnswerPressWait } from './held-sends'
-import type { Ask, CatchUpReply, SessionHost } from './session-host'
 import { callReport, MODEL } from './inbox-model'
 import { demoView, isDemoCopy } from './demo'
 import { claudeTasksAfter } from './host-tasks'
@@ -88,7 +88,6 @@ import { tasksRunBy } from './reply-parse'
 import { CLAUDE_CODE, guidedCloseDescription } from './model-text'
 import { tasksDescription } from './tool-descriptions'
 import { statusCarryTextForSession, screenText, unrecordedDecisionsText, type ScreenTab } from './inbox-text'
-import { herdrPromptSender } from './herdr-prompt'
 import { catchUpPrompt, dialogActivity, dialogQuestions, toolActivity, transcriptCatchUpPrompt } from './catch-up-text'
 import { systemText } from './ledger-prompt'
 import { readInboxInstructions } from './mod-instructions'
@@ -120,6 +119,7 @@ import {
   startInHerdr,
   askHerdrModAgain,
   openInHerdr,
+  p,
   publishToHerdr,
   type HerdrCalls,
 } from './mod-herdr'
@@ -293,7 +293,6 @@ import { paneTimeline } from './pane-timeline'
 import { paneHelp } from './pane-help'
 import { adjustScroll, clearDocument, documentActions, scrollBy } from './pane-document'
 import { foldOf, upgradedUnfolded, withFold } from './fold-keys'
-
 function later($: EngineInterface, ms: number, run: () => unknown) {
   return $.clock.after(ms, () => void Promise.resolve(run()).catch(() => undefined))
 }
@@ -304,7 +303,6 @@ function documentFile($: EngineInterface) {
     path => $.fs.read(path, { as: 'bytes' }),
   )
 }
-
 const TAB = atom({ plugin: 'inbox', key: 'tab' } as const, 'needsYou' as Tab)
 /** Page state hides row tabs. */
 const PAGE = atom({ plugin: 'inbox', key: 'page' } as const, null as PageTab | null)
@@ -342,7 +340,6 @@ const PERSON_LINES = atom({ plugin: 'inbox', key: 'personLines' } as const, {} a
 let taskProjection: ModTaskProjection | null = null
 let lastTaskReportQueue = ''
 const PANE = 'inbox'
-
 function notePerson($: EngineInterface, line: string) {
   return commit($, currentOwner(), s => ({
     ...s,
@@ -368,12 +365,10 @@ async function noteActivity($: EngineInterface, line: string) {
       records: recordsOf($, owner),
     })
 }
-
 async function syncTheme($: EngineInterface) {
   const theme = (await $.config.list().catch(() => [])).find(row => row.key === 'theme')?.value
   await update($, THEME, () => (typeof theme === 'string' ? theme : ''))
 }
-
 function herdrCalls($: EngineInterface): HerdrCalls {
   return {
     run: processRun($),
@@ -383,6 +378,7 @@ function herdrCalls($: EngineInterface): HerdrCalls {
         $.env.get('HC_TERMINAL_ID'),
         $.env.get('HERDR_APP_HOME'),
         $.env.get('HOME'),
+        $.env.get('INBOX_HERDR_PROMPT_COMMAND'),
       ]),
     write: (path, text) => $.fs.write(path, text),
     read: path => $.fs.read(path),
@@ -406,7 +402,6 @@ function publishStatus($: EngineInterface, isEnding = false): Promise<boolean> {
     return { id: conversation.id, root, session, dialogs, isUnread: unreadable === conversation.id }
   })
 }
-
 async function herdrPress($: EngineInterface, id: string, f: HerdrFile) {
   if (id !== conversation.id) return false
   await applyHerdrFileAndWake(
@@ -419,7 +414,6 @@ async function herdrPress($: EngineInterface, id: string, f: HerdrFile) {
 
   return true
 }
-
 async function setStop($: EngineInterface, stop: Stop | null) {
   if (stop === null && (await read($, SESSION)).stop === null) return
   sessionState.stopGeneration++
@@ -464,7 +458,6 @@ function endWaitFor($: EngineInterface, id: string | undefined) {
     .then(() => closeDialogs($, key))
     .catch(() => undefined)
 }
-
 function redraw($: EngineInterface) {
   return update($, REDRAW, n => n + 1)
 }
@@ -484,12 +477,10 @@ async function resume($: EngineInterface) {
     await redraw($)
   }
 }
-
 async function openDialog($: EngineInterface, dialog: Dialog) {
   await update($, DIALOGS, d => [...d.filter(x => x.key !== dialog.key), dialog])
   void publishStatus($)
 }
-
 async function closeDialogs($: EngineInterface, key: string | null) {
   if (!(await read($, DIALOGS)).some(d => key === null || d.key === key)) return
   await update($, DIALOGS, d => (key === null ? [] : d.filter(x => x.key !== key)))
@@ -503,7 +494,6 @@ async function clearingDialog<T>($: EngineInterface, key: string, run: () => Pro
     await closeDialogs($, key)
   }
 }
-
 // Claude requires engine callbacks, storage and SessionHost in this file.
 
 const OLD_LEDGER = atom({ plugin: 'inbox', key: 'ledger' } as const, EMPTY)
@@ -537,7 +527,6 @@ async function fromOldFields($: EngineInterface): Promise<Session> {
 
   return sessionFromOldFields(id, { ledger, presence, prViews, stop, lastActions, sent, untracked })
 }
-
 async function upgradeDrawn($: EngineInterface): Promise<ModSession> {
   const written = await $.state.get({ plugin: 'inbox', key: 'session' })
   const base = written.value === undefined ? await fromOldFields($) : upgradeSession(written.value as SavedSession)
@@ -616,6 +605,7 @@ function saveEngine($: EngineInterface): SaveEngine {
   }
 }
 
+/** Calls the inbox model, reports the call, and returns the answer. */
 async function askInboxModel(
   $: EngineInterface,
   prompt: string,
@@ -634,7 +624,6 @@ async function askInboxModel(
   report?.(callReport(r))
   return r.isAnswered ? r.text : null
 }
-
 /** The engine lacks file removal, so the mod runs `rm` and `rmdir`. */
 function recordFiles($: EngineInterface): RecordFiles {
   return {
@@ -660,16 +649,15 @@ function readPersonInstructions($: EngineInterface): Promise<string | null> {
   )
 }
 
+/** A next build's Status call records folder. */
 async function recordsFolder($: EngineInterface): Promise<string | null> {
   const config = await configFolder($)
 
   return config ? `${config}/plugins/data/inbox/overview-calls` : null
 }
-
 function statusRecords($: EngineInterface, folder: string, owner: Owner): StatusRecords {
   return { host: 'claude-code', folder, session: owner.id, files: recordFiles($) }
 }
-
 function commandCalls($: EngineInterface): CommandCalls {
   return {
     root: () => $.session.root(),
@@ -679,15 +667,8 @@ function commandCalls($: EngineInterface): CommandCalls {
     now: () => $.clock.now(),
   }
 }
-
 function processRun($: EngineInterface) {
   return runOf(commandCalls($))
-}
-
-async function claudeHerdrPromptSender($: EngineInterface) {
-  const [pane, command] = await Promise.all([$.env.get('HERDR_PANE_ID'), $.env.get('INBOX_HERDR_PROMPT_COMMAND')])
-
-  return herdrPromptSender(processRun($), pane, command)
 }
 
 async function perform(
@@ -735,10 +716,11 @@ async function deliver($: EngineInterface, owner: Owner, text: string, deliveryI
   )
 }
 
+/** The shipped comparison template. */
 function comparePagePath($: EngineInterface): string {
   return `${$.plugin.root}/hooks/${COMPARE_PAGE_FILE}`
 }
-
+/** The mod host for one conversation. */
 function sessionHost(
   $: EngineInterface,
   owner: Owner,
@@ -789,7 +771,6 @@ function sessionHost(
     newId: () => crypto.randomUUID(),
   }
 }
-
 function commitLedger(
   $: EngineInterface,
   change: (l: Ledger) => Ledger,
@@ -800,7 +781,6 @@ function commitLedger(
     return ledger === s.ledger ? s : { ...s, ledger }
   })
 }
-
 async function commit(
   $: EngineInterface,
   owner: Owner,
@@ -875,6 +855,7 @@ async function redrawAfterReload($: EngineInterface) {
   await redrawAtCompareEnd($)
 }
 
+/** The Status call after a catch-up, over the whole transcript. */
 function catchUpStatus($: EngineInterface, owner: Owner, transcript: string): StatusCall {
   return {
     exchange: { kind: 'catch-up', conversation: transcript },
@@ -882,7 +863,7 @@ function catchUpStatus($: EngineInterface, owner: Owner, transcript: string): St
       isCurrent(owner) ? askInboxModel($, prompt, system, 90_000, report) : null,
   }
 }
-
+/** Builds a catch-up answer from a conversation fork or its transcript. */
 async function catchUpReply($: EngineInterface, owner: Owner): Promise<CatchUpReply> {
   if (!isCurrent(owner)) return { kind: 'failed', heard: null }
   const [{ ledger }, shown, transcript] = await Promise.all([
@@ -904,7 +885,7 @@ async function catchUpReply($: EngineInterface, owner: Owner): Promise<CatchUpRe
 
   return text === null ? { kind: 'failed', heard } : { kind: 'reply', text, source: null, statusCall, heard }
 }
-
+/** Catches up from the transcript when no fork is available. */
 async function transcriptReply(
   $: EngineInterface,
   owner: Owner,
@@ -924,7 +905,7 @@ async function transcriptReply(
     ? { kind: 'failed', heard }
     : { kind: 'reply', text: heard.text, source: transcript, statusCall, heard }
 }
-
+/** Marks the ledger behind, then catches up after a load may have missed turns. */
 async function catchUpNow($: EngineInterface) {
   await commit($, currentOwner(), s =>
     s.presence.ledgerState === 'current' ? { ...s, presence: { ...s.presence, ledgerState: 'behind' } } : s,
@@ -937,7 +918,6 @@ function updateLedger($: EngineInterface): Promise<void> {
   const owner = currentOwner()
   const run = mod.queue.then(async () => {
     if (!isCurrent(owner)) return
-    const sendUnrecordedPrompt = await claudeHerdrPromptSender($)
     await runUpdates({
       ...hostOf($, owner),
       names: CLAUDE_CODE,
@@ -946,7 +926,7 @@ function updateLedger($: EngineInterface): Promise<void> {
       background: statuses => void statuses,
       records: recordsOf($, owner),
       recordedItemsOnly: mod.recordedItemsOnly,
-      ...(sendUnrecordedPrompt ? { sendUnrecordedPrompt } : {}),
+      ...(await p(herdrCalls($))),
     })
     if (isCurrent(owner)) void publishStatus($)
   })
@@ -973,7 +953,6 @@ function hostOf($: EngineInterface, owner: Owner, surface?: UiPressArgument['sur
     refreshPrs: () => fetchPrs($, true, true),
   })
 }
-
 async function tick($: EngineInterface) {
   const now = await $.clock.now()
   const reportQueue = await readTaskReportQueue($)
@@ -988,7 +967,6 @@ async function tick($: EngineInterface) {
     await update($, AWAY, a => ({ ...a, isAway: true, minute: Math.floor(now / 60_000) }))
   }
 }
-
 async function appendContext($: EngineInterface, context: string[]) {
   const content = [{ type: 'text' as const, text: context.join('\n\n') }]
   await $.session.append({ message: { type: 'user', content } }).catch(() => undefined)
@@ -1111,7 +1089,6 @@ async function syncLook($: EngineInterface, isOpen?: boolean) {
   await commit($, currentOwner(), s => withLook(s, isShown, now, shown)).catch(() => undefined)
   followDelegates($, isShown)
 }
-
 function followDelegates($: EngineInterface, isShown: boolean) {
   followHerdrDelegates(isShown, paneState, herdrCalls($).every, () => {
     const owner = currentOwner()
@@ -1147,7 +1124,6 @@ async function readShownTab($: EngineInterface): Promise<ShownTab> {
 
   return page ?? tab
 }
-
 async function readShownSince($: EngineInterface): Promise<number | null> {
   return (await read($, SHOWN))?.since ?? null
 }
@@ -1192,7 +1168,6 @@ async function matchPaneEscape($: EngineInterface) {
   if (!(await $.ui.panes()).some(p => p.id === PANE)) return
   await $.ui.open({ id: PANE, title: 'Inbox', ...(closesOnEscape ? { closeOnEscape: true as const } : {}) })
 }
-
 async function openTopRow($: EngineInterface) {
   const [{ view, lastActions }, tab, unfolded] = await Promise.all([drawnState($), readRowTab($), read($, UNFOLDED)])
   if (tab === null) return
@@ -1212,7 +1187,6 @@ async function showInbox($: EngineInterface, opening: ReturnType<typeof openInHe
 
   return herdr?.text
 }
-
 async function openInbox($: EngineInterface, isDemo: boolean) {
   const opening = isDemo ? null : openInHerdr(herdrCalls($))
   if (opening instanceof Promise && (await opening).isShown) return
@@ -1225,7 +1199,6 @@ async function openInbox($: EngineInterface, isDemo: boolean) {
   await followNewRows($, true)
   await openTopRow($)
 }
-
 async function sendDraft($: EngineInterface, id: string, surface: UiPressArgument['surface']) {
   await sendTyped($, id, (await read($, DRAFTS))[id]?.text ?? '', surface)
 }
@@ -1247,7 +1220,6 @@ async function startTyping($: EngineInterface, id: string, seed?: string) {
   await update($, TYPING, () => id)
   await focusField($, id)
 }
-
 async function discardReply($: EngineInterface, id: string) {
   openFields.delete(id)
   const [now, shownSince] = await Promise.all([$.clock.now(), readShownSince($)])
@@ -1278,12 +1250,10 @@ async function writeRowTab($: EngineInterface, tab: Tab) {
   await Promise.all([update($, TAB, () => tab), update($, PAGE, () => null)])
   await syncShown($)
 }
-
 async function readPage($: EngineInterface): Promise<PageTab | null> {
   const page = await read($, PAGE)
   return page !== null && drawnTabOf(page, mod.isNextBuild, true) === page ? page : null
 }
-
 async function readRowTab($: EngineInterface): Promise<Tab | null> {
   const [page, tab] = await Promise.all([readPage($), read($, TAB)])
   return page === null ? tab : null
@@ -1304,7 +1274,6 @@ async function showTab($: EngineInterface, tab: ShownTab) {
   void syncLook($)
   await scrollToOpenRow($, tab)
 }
-
 async function findPrs($: EngineInterface) {
   if (await read($, DEMO)) return
   await markFetching($, true)
@@ -1322,7 +1291,6 @@ async function select($: EngineInterface, tab: Tab, id: string, index: number, s
   later($, PRESS_GUARD_MS, () => update($, SELECTION, s => ({ ...s })))
   if (scroll) await scrollToRow($, id)
 }
-
 async function scrollToKey(
   $: EngineInterface,
   key: string,
@@ -1345,7 +1313,6 @@ async function selectStatusRow($: EngineInterface, id: string, focusKey?: string
   const isDrawn = await scrollToKey($, `status-${id}`, 'nearest')
   if (isDrawn && focusKey) await $.ui.focus({ requestId: PANE, key: focusKey }).catch(() => {})
 }
-
 async function scrollToRow($: EngineInterface, id: string) {
   await scrollToKey($, `view-${id}`, paneState.isInlinePane ? 'start' : 'nearest')
 }
@@ -1364,7 +1331,6 @@ async function revealPendingUndo($: EngineInterface): Promise<boolean> {
   )
   return scrollToKey($, key, pending.block, () => paneState.pendingUndoScroll === pending && pending.revealUndo, 5)
 }
-
 async function keepUndoVisible($: EngineInterface, key: string, block: UiScrollBlock, at: number, revision: number) {
   if (revision !== paneState.undoScrollRevision) return
   const [tab, selection] = await Promise.all([readRowTab($), read($, SELECTION)])
@@ -1381,7 +1347,6 @@ async function keepUndoVisible($: EngineInterface, key: string, block: UiScrollB
   paneState.pendingUndoScroll = pending
   await revealPendingUndo($)
 }
-
 async function finishPendingUndoScroll($: EngineInterface) {
   const pending = paneState.pendingUndoScroll
   if (!pending) return
@@ -1446,7 +1411,6 @@ async function scrollToOpenRow($: EngineInterface, tab: Tab, surface?: RenderSur
   if (revision !== paneState.undoScrollRevision) return
   await $.ui.scroll({ in: PANE, to: 'start' }).catch(() => undefined)
 }
-
 async function selectClicked($: EngineInterface, id: string) {
   const [{ view, now }, tab, selection, unfolded] = await Promise.all([
     drawnState($),
@@ -1483,7 +1447,6 @@ async function setFold($: EngineInterface, key: string, isUnfolded: unknown) {
 async function setFoldHover($: EngineInterface, key: string, isHover: boolean) {
   if (foldOf(key)) await update($, FOLD_HOVER, hovered => (isHover ? key : hovered === key ? null : hovered))
 }
-
 async function openLeftRows($: EngineInterface) {
   const [{ view, now }, unfolded] = await Promise.all([drawnState($), read($, UNFOLDED)])
   const prViews = openPrViews(view.prs.drawn)
@@ -1505,7 +1468,6 @@ async function openLeftRows($: EngineInterface) {
   })
   if (isMoved) later($, PRESS_GUARD_MS, () => update($, SELECTION, s => ({ ...s })))
 }
-
 async function unlessGuarded($: EngineInterface, rowId: string, press: UiPressArgument, onPress: Action['onPress']) {
   const [selection, tab, now] = await Promise.all([read($, SELECTION), readRowTab($), $.clock.now()])
   const cursor = tab === null ? NO_CURSOR : selection[tab]
@@ -1519,7 +1481,6 @@ async function keepPressedOpen($: EngineInterface, id: string) {
     s[tab].id === null && s[tab].openedAt === 0 ? { ...s, [tab]: { id, index: 0, openedAt: 0 } } : s,
   )
 }
-
 async function jumpTo($: EngineInterface, tab: Tab) {
   cancelUndoScroll()
   await writeRowTab($, tab)
@@ -1586,7 +1547,6 @@ async function followNewRows($: EngineInterface, isOpening = false) {
 async function isPaneShown($: EngineInterface) {
   return (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isShown)
 }
-
 async function isPrsTabShown($: EngineInterface) {
   return (await readRowTab($)) === 'prs' && (await isPaneShown($))
 }
@@ -1597,7 +1557,6 @@ async function shownScreenTab($: EngineInterface): Promise<ScreenTab> {
 
   return screenTabOf(page ?? tab)
 }
-
 async function screen($: EngineInterface) {
   return screenText(CLAUDE_CODE, await isPaneShown($), await shownScreenTab($))
 }
@@ -1610,7 +1569,6 @@ async function closeTasksRunBy($: EngineInterface, command: string) {
     ran.reduce((after, item) => closeItem(after, item.id, { how: 'done', outcome: 'you ran it' }, now), l),
   )
 }
-
 async function linkPrs($: EngineInterface, refs: string[]) {
   if (refs.length === 0) return
   const linked = (await read($, SESSION)).ledger.prs
@@ -1658,7 +1616,6 @@ async function fetchPrsNow($: EngineInterface, ask: FetchAsk) {
   }
   void followNewRows($).catch(() => undefined)
 }
-
 async function pollPrs($: EngineInterface) {
   const [away, session, isTabShown, now] = await Promise.all([
     read($, AWAY),
@@ -1677,7 +1634,6 @@ async function pollPrs($: EngineInterface) {
   if (!isPrFetchDue(session, mod.prFetchEndedAt, now, isTabShown)) return
   await fetchPrs($, isTabShown)
 }
-
 async function wakeAfterSettle($: EngineInterface) {
   await wakeSessionAfterSettle(hostOf($, currentOwner()))
 }
@@ -1693,7 +1649,6 @@ async function wakeForHeldSends($: EngineInterface) {
 function runPress($: EngineInterface, p: RowPress | PrPress, surface: UiPressArgument['surface']) {
   return withAnswerPressWait(p.action, pressRowId(p), signal => runPressNow($, p, surface, signal))
 }
-
 async function runPressNow(
   $: EngineInterface,
   p: RowPress | PrPress,
@@ -1783,7 +1738,6 @@ async function runPressNow(
   }
   void publishStatus($)
 }
-
 async function undoKeyAfterPress(
   $: EngineInterface,
   p: RowPress | PrPress,
@@ -1812,7 +1766,6 @@ async function shownWaits($: EngineInterface) {
     ids: paneTabRowIds(view, prViews, unfolded)[tab],
   }
 }
-
 async function openAfterClose(
   $: EngineInterface,
   id: string,
@@ -1843,7 +1796,6 @@ async function reopenPressed($: EngineInterface, id: string) {
   if (tab === null) return
   await update($, SELECTION, s => ({ ...s, [tab]: { id, index: s[tab].index, openedAt: 0 } }))
 }
-
 async function selectRestored($: EngineInterface, id: string) {
   const [drawn, unfolded] = await Promise.all([drawnState($), read($, UNFOLDED)])
   const ids = paneTabRowIds(drawn.view, [], unfolded)
@@ -1851,7 +1803,6 @@ async function selectRestored($: EngineInterface, id: string) {
   const index = ids[tab].indexOf(id)
   if (index >= 0) await select($, tab, id, index)
 }
-
 async function runDemoPress(
   $: EngineInterface,
   p: RowPress | PrPress,
@@ -1992,7 +1943,6 @@ function rowKeyActions(
 
   return { keys: keys.map(keyAction), more: more.map(keyAction) }
 }
-
 async function drawnState(
   $: EngineInterface,
 ): Promise<
@@ -2038,7 +1988,6 @@ async function readTaskReportQueue($: EngineInterface): Promise<string> {
     $.fs.read(path),
   )
 }
-
 async function setDemo($: EngineInterface, isShown: boolean, isRecording = false) {
   cancelUndoScroll()
   const now = await $.clock.now()
@@ -2053,7 +2002,6 @@ async function setDemo($: EngineInterface, isShown: boolean, isRecording = false
   if ((await read($, TAB)) === 'prs') await findPrs($)
   await followNewRows($, true)
 }
-
 function readIsNextBuild($: EngineInterface): Promise<boolean> {
   return $.fs.exists(`${$.plugin.root}/${NEXT_BUILD_MARK}`).catch(() => false)
 }
@@ -2063,7 +2011,6 @@ async function registerInboxCommand($: EngineInterface) {
 
   return $.command.register({ name: 'inbox', description, immediate: true }).catch(() => undefined)
 }
-
 async function isStartedByDesktopApp($: EngineInterface) {
   const [entrypoint, childSession] = await Promise.all([
     $.env.get('CLAUDE_CODE_ENTRYPOINT'),
@@ -2076,13 +2023,11 @@ async function isStartedByDesktopApp($: EngineInterface) {
 function ensureOn($: EngineInterface): Promise<void> {
   return mod.turningOn ?? (mod.isOn ? Promise.resolve() : turnOn($))
 }
-
 function turnOn($: EngineInterface): Promise<void> {
   return (mod.turningOn ??= initializeInbox($).finally(() => {
     mod.turningOn = null
   }))
 }
-
 async function readVersion($: EngineInterface) {
   try {
     const manifest: unknown = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
@@ -2117,7 +2062,6 @@ function startFeed($: EngineInterface) {
     () => $.session.id(),
   )
 }
-
 async function initializeInbox($: EngineInterface) {
   await Promise.all([
     upgradeState($),
@@ -2201,7 +2145,6 @@ async function prepareConversation(
   sessionState.applyingConversation = applying.catch(() => undefined)
   return applying
 }
-
 async function noteChild(
   $: EngineInterface,
   change: (o: SessionStatus | null, at: number) => SessionStatus | null,
@@ -2215,7 +2158,6 @@ async function noteChild(
 
   return { before, at }
 }
-
 async function noteAgentWork($: EngineInterface, agentId: string) {
   const ref = childRefOf(agentId)
   await noteChild(
@@ -2240,7 +2182,6 @@ async function placeNow($: EngineInterface): Promise<((s: Session) => Session) |
 
   return placeChange(commandCalls($), saved, left, folder)
 }
-
 async function applyConversation(
   $: EngineInterface,
   id: string,
@@ -2328,7 +2269,6 @@ async function restore($: EngineInterface, saved: SavedRecord) {
     forgetRowState($),
   ])
 }
-
 async function forgetRowState($: EngineInterface) {
   await Promise.all([
     update($, SELECTION, () => NO_SELECTION),
@@ -2371,7 +2311,6 @@ async function readAgain($: EngineInterface) {
   }
   await redrawPane($)
 }
-
 function redrawPane($: EngineInterface) {
   return update($, SELECTION, s => ({ ...s }))
 }
@@ -2759,10 +2698,7 @@ export const register: Register = on => {
       turn: current.turn,
     }))
     sessionState.stopUpdateReply = reply
-    if (await claudeHerdrPromptSender($)) {
-      void updateLedger($)
-      return question
-    }
+    if ((await p(herdrCalls($), () => updateLedger($))).s) return question
     const finished = await Promise.race([updateLedger($).then(() => true), $.clock.sleep(9_000).then(() => false)])
     if (!finished) return question
     const after = await read($, SESSION)
