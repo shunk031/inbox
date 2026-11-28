@@ -1,6 +1,6 @@
 import type { SessionStatus } from './status'
 import type { Closed, Item } from './items'
-import type { TaskOwner, TaskOwnerFact, TaskPrCiState } from './task-tree'
+import type { PatrolOwnerSnapshot, TaskOwner, TaskOwnerFact, TaskPrCiState } from './task-tree'
 
 export type Finding = {
   id: string
@@ -131,6 +131,8 @@ export type Ledger = {
   closedFindings: ClosedFinding[]
   /** Read-only warnings from live work signals that have no matching open external item. */
   untrackedWork?: { key: string; title: string; detail: string; at: number; feedSource: string }[]
+  /** Live owner and machine snapshots from `herdr-meta-patrol` feed files, including idle and done roots. */
+  patrolOwners?: PatrolOwnerSnapshot[]
   /** PRs this session created or linked, as "owner/repo#123", until the person dismisses one. The PRs tab leaves out those `isLeftOut` names. */
   prs: string[]
   /** The order the agent set for the PRs tab with `order_prs`, or null for the tab's own order. The tab also shows the PRs it ranks, which are not in `prs` unless the session linked them. */

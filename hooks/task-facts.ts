@@ -17,6 +17,14 @@ export function taskOwnerKey(owner: TaskOwner): string {
   return JSON.stringify([owner.machine, owner.agent])
 }
 
+/** Formats a task's owner and live state for Timeline status lines. */
+export function taskOwnerLabel(owner: TaskOwner | undefined, facts: TaskOwnerFacts): string | undefined {
+  if (!owner) return undefined
+  const who = owner.machine === 'local' ? owner.agent : `${owner.agent}@${owner.machine}`
+  const state = facts[taskOwnerKey(owner)]?.state
+  return state ? `${who} · ${state}` : who
+}
+
 /** Updates a sampled owner fact, retaining the first observation time while its non-working state continues. */
 export function observedTaskOwnerFact(
   previous: TaskOwnerFact | undefined,
@@ -28,6 +36,11 @@ export function observedTaskOwnerFact(
   return { state, since }
 }
 
+/** Only blocked or unreachable owners indicate a stalled working task; idle and done are normal settled states. */
+export function isOwnerStalled(state: TaskOwnerState): boolean {
+  return state === 'blocked' || state === 'unreachable'
+}
+
 /** Derives stalled markers and state segments without changing task status. */
 export function applyTaskOwnerFacts(
   tree: TaskTree,
@@ -37,7 +50,7 @@ export function applyTaskOwnerFacts(
   for (const task of tree) {
     const owner = task.links?.owner
     const fact = owner ? facts[taskOwnerKey(owner)] : undefined
-    if (task.status !== 'working' || !owner || !fact || fact.state === 'working') continue
+    if (task.status !== 'working' || !owner || !fact || !isOwnerStalled(fact.state)) continue
     stalledSince[task.id] = fact.since
   }
   const segments = weightedTaskProgressSegments(tree, new Set(Object.keys(stalledSince)))

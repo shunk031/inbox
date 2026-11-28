@@ -40,7 +40,7 @@ function taskOwners(s: Session): Map<string, TaskOwner> {
     if (owner) owners.set(taskOwnerKey(owner), owner)
   }
   for (const task of s.taskTree) if (task.status !== 'done' && task.status !== 'dropped') add(task.links?.owner)
-  for (const finding of s.ledger.findings) if (finding.kind === 'progress') add(finding.owner)
+  for (const finding of s.ledger.findings) if (finding.kind === 'progress' && !finding.sourceManaged) add(finding.owner)
   return owners
 }
 

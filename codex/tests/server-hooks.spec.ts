@@ -24,7 +24,7 @@ test('Codex polls a local task owner through its host runner and derives the sta
       args[0] === 'herdr'
         ? {
             code: 0,
-            stdout: JSON.stringify({ result: { agent: { agent_status: 'idle' } } }),
+            stdout: JSON.stringify({ result: { agent: { agent_status: 'blocked' } } }),
             stderr: '',
           }
         : { code: 1, stdout: '', stderr: 'no pull requests found' },

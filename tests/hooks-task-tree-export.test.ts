@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { modTaskTreeExport } from '../hooks/mod-task-tree-export'
-import { taskTreeExport, writeProjectionAtomically } from '../hooks/task-projection'
+import { taskTreeExport, taskTreeFromExport, writeProjectionAtomically } from '../hooks/task-projection'
 import { emptySession } from '../hooks/session-files'
 import type { TaskNode, TaskTree } from '../types'
 
@@ -62,7 +62,26 @@ describe('task-tree export', () => {
       pr: 'https://github.com/org/repo/pull/1',
     })
     expect(Object.keys(exported).sort()).toEqual(['saved_at', 'schema', 'session_id', 'tasks'])
-    expect(exported.tasks.every(task => Object.keys(task).length === 8)).toBe(true)
+    expect(exported.tasks[0]).toMatchObject({
+      created_at: '1970-01-01T00:00:00.001Z',
+      weight: 1,
+      detail: '',
+      notes: [],
+      history: [],
+      issue: null,
+    })
+
+    const restored = taskTreeFromExport(JSON.stringify(exported), 'session-2', 5_000_000)
+    expect(restored).toHaveLength(1)
+    expect(restored?.[0]).toMatchObject({
+      id: 'parent',
+      parentId: null,
+      status: 'working',
+      createdAt: 1,
+      updatedAt: 1,
+      links: { owner, pr: 'https://github.com/org/repo/pull/1' },
+    })
+    expect(taskTreeFromExport(JSON.stringify(exported), 'session-1', 5_000_000)).toBeNull()
   })
 
   test('creates the parent directory, writes a temporary file, then renames it', async () => {

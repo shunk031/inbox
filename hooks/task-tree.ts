@@ -241,11 +241,12 @@ export function updateTask(
   if (changes.weight !== undefined && !hasValidWeight(changes.weight)) return failed('invalid-weight')
   const linkProblem = changes.links ? linksProblem(changes.links) : null
   if (linkProblem) return failed(linkProblem)
+  const statusChanged = changes.status !== undefined && changes.status !== task.status
   const event: TaskHistoryEvent = {
     at,
     source,
     kind: 'updated',
-    ...(changes.links !== undefined ? { detail: 'links updated' } : {}),
+    ...(statusChanged ? {} : { detail: changes.links !== undefined ? 'links updated' : 'fields updated' }),
   }
   const detailEvent: TaskHistoryEvent | null =
     changes.detail !== undefined && changes.detail !== task.detail ? { at, source, kind: 'detail' } : null
@@ -417,74 +418,50 @@ export function weightedTaskProgressSegments(
 export function taskTreeFromStatus(status: SessionStatus | null): TaskTree {
   if (!status) return []
   const goalId = status.goal && !status.goal.isAwaitingMilestones ? `goal-${status.goal.setAt}` : undefined
-  const milestones = status.milestones.map(milestone => {
-    const node: TaskNode = {
-      id: milestone.id,
-      parentId: null,
-      status: milestone.status,
-      weight: 1,
-      title: milestone.name,
-      detail: milestone.text,
-      notes: notesOf(milestone.was ? [milestone.was] : []),
-      createdAt: milestone.changedAt,
-      updatedAt: milestone.closedAt ?? milestone.changedAt,
-      history: [
-        { at: milestone.changedAt, source: 'status', kind: 'imported' },
-        { at: milestone.changedAt, source: 'status', kind: 'detail' },
-      ],
-      ...(goalId ? { goalId } : {}),
-    }
-    if (milestone.closedAt !== null) {
-      node.history = [
-        ...node.history,
-        {
-          at: milestone.closedAt,
-          source: 'status',
-          kind: milestone.status === 'done' ? 'completed' : 'updated',
-          detail: milestone.status,
-        },
-      ]
-    }
-    return node
-  })
+  const closed = (at: number | null, s: TaskNode['status']): TaskHistoryEvent[] =>
+    at === null ? [] : [{ at, source: 'status', kind: s === 'done' ? 'completed' : 'updated', detail: s }]
+  const milestones: TaskNode[] = status.milestones.map(item => ({
+    id: item.id,
+    parentId: null,
+    status: item.status,
+    weight: 1,
+    title: item.name,
+    detail: item.text,
+    notes: notesOf(item.was ? [item.was] : []),
+    createdAt: item.changedAt,
+    updatedAt: item.closedAt ?? item.changedAt,
+    history: [
+      { at: item.changedAt, source: 'status', kind: 'imported' },
+      { at: item.changedAt, source: 'status', kind: 'detail' },
+      ...closed(item.closedAt, item.status),
+    ],
+    ...(goalId ? { goalId } : {}),
+  }))
   const milestoneIds = new Set(milestones.map(node => node.id))
   const subjectIds = new Set(status.subjects.map(subject => subject.id))
-  const subjects = status.subjects.map(subject => {
+  const subjects: TaskNode[] = status.subjects.map(subject => {
     const served = status.serves[subject.id]
     const milestoneId = typeof served === 'string' && served !== 'none' && milestoneIds.has(served) ? served : null
     const mergedIntoId = subject.into && subjectIds.has(subject.into) ? subject.into : undefined
-    const parentId = milestoneId
-    const notes = notesOf([subject.was, subject.merged].filter((note): note is string => note !== null))
-    const node: TaskNode = {
+    return {
       id: subject.id,
-      parentId,
+      parentId: milestoneId,
       status: subject.status,
       weight: 1,
       title: subject.name,
       detail: subject.text,
-      notes,
+      notes: notesOf([subject.was, subject.merged].filter((note): note is string => note !== null)),
       createdAt: subject.createdAt,
       updatedAt: subject.closedAt ?? subject.changedAt,
       history: [
         { at: subject.createdAt, source: 'status', kind: 'created' },
         { at: subject.changedAt, source: 'status', kind: 'imported' },
         { at: subject.changedAt, source: 'status', kind: 'detail' },
+        ...closed(subject.closedAt, subject.status),
       ],
       ...(goalId && milestoneId ? { goalId } : {}),
       ...(mergedIntoId ? { mergedIntoId } : {}),
     }
-    if (subject.closedAt !== null) {
-      node.history = [
-        ...node.history,
-        {
-          at: subject.closedAt,
-          source: 'status',
-          kind: subject.status === 'done' ? 'completed' : 'updated',
-          detail: subject.status,
-        },
-      ]
-    }
-    return node
   })
 
   return [...milestones, ...subjects]

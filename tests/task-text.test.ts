@@ -154,18 +154,22 @@ test('prompt task rows use the owner report and its age instead of hand-written 
   expect(olderPrompt).toContain('Implement the cache | The latest note (1m ago)')
 })
 
-test('a newer DONE report replaces STATUS and derives the task row status', () => {
+test('a newer targeted DONE report replaces STATUS and derives the task row status', () => {
   const current = task({ links: { owner: { agent: 'worker', machine: 'local' } } })
   const reportQueue = [
     { from: 'worker', machine: 'local', seq: 1, t: 3, text: 'STATUS Still implementing' },
-    { from: 'worker', machine: 'local', seq: 2, t: 4, text: 'DONE Cache is implemented' },
+    { from: 'worker', machine: 'local', seq: 2, t: 4, text: 'DONE t1: Cache is implemented' },
   ]
     .map(row => JSON.stringify(row))
     .join('\n')
   const inbox = inboxText(CLAUDE_CODE, EMPTY, true, [current], [], textFacts([current], reportQueue, 124_000))
 
-  expect(inbox).toContain('- t1 | done | Implement the cache | DONE Cache is implemented · 2m')
+  expect(inbox).toContain('- t1 | done | Implement the cache | DONE t1: Cache is implemented · 2m')
   expect(inbox).not.toContain('Still implementing')
+
+  const untargetedQueue = JSON.stringify({ from: 'worker', machine: 'local', seq: 3, t: 5, text: 'DONE Other work' })
+  const untargeted = inboxText(CLAUDE_CODE, EMPTY, true, [current], [], textFacts([current], untargetedQueue, 125_000))
+  expect(untargeted).toContain('- t1 | working | Implement the cache | DONE Other work · 2m')
 })
 
 test('an owner with no current report is named plainly', () => {

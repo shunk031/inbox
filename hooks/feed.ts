@@ -1,9 +1,9 @@
-import type { Finding, Ledger } from '../types'
+import type { Finding, Ledger, PatrolOwnerSnapshot, TaskOwnerState } from '../types'
 import { closeFinding } from './ledger-close'
 
 export type FeedEntry = {
   key: string
-  state: 'queued' | 'working' | 'blocked' | 'done'
+  state: 'queued' | 'working' | 'idle' | 'blocked' | 'done'
   title: string
   detail: string
   at: number
@@ -49,7 +49,7 @@ export function parseFeed(text: string): Feed | null {
         e.key.length === 0 ||
         e.key.length > 100 ||
         keys.has(e.key) ||
-        !['queued', 'working', 'blocked', 'done'].includes(e.state as string) ||
+        !['queued', 'working', 'idle', 'blocked', 'done'].includes(e.state as string) ||
         typeof e.title !== 'string' ||
         e.title.length === 0 ||
         typeof e.detail !== 'string' ||
@@ -102,9 +102,15 @@ const validOwner = (value: unknown): value is { machine: string; agent: string }
   )
 }
 
+const patrolOwnerOf = (key: string) => {
+  const match = /^herdr\/([^/]+)\/(?:root\/)?([^/]+)$/.exec(key)
+  return match ? { machine: match[1]!, agent: match[2]! } : null
+}
+
+const patrolOwnerState = (state: FeedEntry['state']): TaskOwnerState => (state === 'queued' ? 'working' : state)
+
 export function applyFeed(ledger: Ledger, feed: Feed, now: number, source = ''): Ledger {
-  if (feed.source === 'meta-open-items')
-    return applyMetaOpenItems(ledger, feed.projected ? { ...feed, entries: [] } : feed, now, source)
+  if (feed.source === 'meta-open-items') return applyMetaOpenItems(ledger, emptyMetaFeed, now, source)
   const keys = new Set(feed.entries.map(e => e.key))
   // Older versions could overwrite a hand finding's feedKey/feedSource while
   // matching by title. Treat those unmarked saved rows as hand findings.
@@ -122,9 +128,9 @@ export function applyFeed(ledger: Ledger, feed: Feed, now: number, source = ''):
   for (const entry of feed.entries) {
     let finding = next.findings.find(f => owns(f) && f.feedKey === entry.key)
     const isClosed = next.closedFindings.some(f => owns(f) && f.feedKey === entry.key)
-    if (!finding && (entry.state === 'done' || isClosed || now - entry.at >= FEED_TTL_MS)) continue
-    const patrolOwner = feed.source === 'herdr-meta-patrol' ? /^herdr\/([^/]+)\/([^/]+)$/.exec(entry.key) : null
-    const owner = entry.owner ?? (patrolOwner ? { machine: patrolOwner[1]!, agent: patrolOwner[2]! } : undefined)
+    const isSettled = entry.state === 'done' || entry.state === 'idle'
+    if (!finding && (isSettled || isClosed || now - entry.at >= FEED_TTL_MS)) continue
+    const owner = entry.owner ?? (feed.source === 'herdr-meta-patrol' ? patrolOwnerOf(entry.key) : null) ?? undefined
     const updated: Finding = {
       ...finding,
       id: finding?.id ?? `f${next.nextId}`,
@@ -138,7 +144,7 @@ export function applyFeed(ledger: Ledger, feed: Feed, now: number, source = ''):
       feedOwned: true,
       ...(owner ? { owner: { ...owner } } : {}),
       ...(feed.source === 'herdr-meta-patrol' && owner
-        ? { ownerFact: { state: entry.state === 'queued' ? 'working' : entry.state, since: entry.at } }
+        ? { ownerFact: { state: patrolOwnerState(entry.state), since: entry.at } }
         : {}),
     }
     if (!owner) {
@@ -158,8 +164,7 @@ export function applyFeed(ledger: Ledger, feed: Feed, now: number, source = ''):
       JSON.stringify(finding.ownerFact) !== JSON.stringify(updated.ownerFact)
     )
       next = { ...next, findings: next.findings.map(f => (f.id === finding!.id ? updated : f)) }
-    if (entry.state === 'done')
-      next = closeFinding(next, updated.id, { how: 'update', outcome: `done: ${entry.detail}` }, now)
+    if (isSettled) next = closeFinding(next, updated.id, { how: 'update', outcome: `done: ${entry.detail}` }, now)
   }
 
   for (const finding of next.findings)
@@ -228,6 +233,30 @@ export function applyFeedFiles(
   )
   const untrackedWork = [...carriedWarnings, ...currentWarnings]
   if (JSON.stringify(untrackedWork) !== JSON.stringify(next.untrackedWork ?? [])) next = { ...next, untrackedWork }
+  const carriedOwners = (next.patrolOwners ?? []).filter(
+    o => !sourceUnder(o.feedSource, root) || (present.has(o.feedSource) && !validPaths.has(o.feedSource)),
+  )
+  const currentOwners: PatrolOwnerSnapshot[] = activeFiles.flatMap(file =>
+    file.feed?.source === 'herdr-meta-patrol'
+      ? file.feed.entries.flatMap(entry => {
+          const owner = entry.owner ?? patrolOwnerOf(entry.key)
+          return owner
+            ? [
+                {
+                  machine: owner.machine,
+                  agent: owner.agent,
+                  state: patrolOwnerState(entry.state),
+                  detail: entry.detail,
+                  at: entry.at,
+                  feedSource: file.path,
+                },
+              ]
+            : []
+        })
+      : [],
+  )
+  const patrolOwners = [...carriedOwners, ...currentOwners]
+  if (JSON.stringify(patrolOwners) !== JSON.stringify(next.patrolOwners ?? [])) next = { ...next, patrolOwners }
   for (const finding of next.findings)
     if (
       finding.feedOwned === true &&

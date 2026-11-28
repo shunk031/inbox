@@ -15,12 +15,22 @@ export type TaskOwner = {
   machine: string
 }
 
-export type TaskOwnerState = 'working' | 'idle' | 'blocked' | 'done'
+export type TaskOwnerState = 'working' | 'idle' | 'blocked' | 'done' | 'unreachable'
 
 /** The first time this host observed the owner in its current non-working state. */
 export type TaskOwnerFact = { state: TaskOwnerState; since: number }
 
 export type TaskOwnerFacts = Record<string, TaskOwnerFact>
+
+/** Live agent or machine snapshot imported from a `herdr-meta-patrol` feed file. */
+export type PatrolOwnerSnapshot = {
+  machine: string
+  agent: string
+  state: TaskOwnerState
+  detail: string
+  at: number
+  feedSource: string
+}
 
 export type TaskProgressSegments = {
   total: number

@@ -108,19 +108,19 @@ test('Timeline shows the fixture owner report, DONE status, PR facts, and a miss
   const pr = 'https://github.com/example/repo/pull/12'
   const task = taskNode('release', 'Ship the release', 'working', NOW, { detail: 'Publish the build.' })
   task.links = { owner: { agent: 'worker', machine: 'local' }, pr }
-  const queue = JSON.stringify({ seq: 3, t: NOW / 1000, from: 'worker', text: 'DONE Release is ready' })
+  const queue = JSON.stringify({ seq: 3, t: NOW / 1000, from: 'worker', text: 'DONE release: Release is ready' })
   const screen = taskScreen([task], {}, queue)
   screen.taskPrStates = { [pr]: 'OPEN' }
   screen.taskPrCiStates = { [pr]: 'passing' }
   const ui: PanelUi = { ...INITIAL_UI, tab: 'timeline', timelineSelection: 'release', selectedId: 'release' }
   const tree = strip(text(screen, ui))
   expect(tree).toContain('Completed')
-  expect(tree).toContain('DONE Release is ready')
+  expect(tree).toContain('DONE release: Release is ready')
   expect(tree).toContain('PR open · CI passing')
 
   const detail = strip(text(screen, { ...ui, timelineDetailOpen: true }))
   expect(detail).toContain('Latest report')
-  expect(detail).toContain('DONE Release is ready')
+  expect(detail).toContain('DONE release: Release is ready')
 
   const missing = taskScreen([task])
   expect(strip(text(missing, ui))).toContain('No report yet · PR state unavailable · CI unavailable')
@@ -135,9 +135,9 @@ test('Timeline keeps Japanese titles and detail, and wraps mixed Japanese/ASCII 
   const sibling = taskNode('sibling', '兄弟タスク', 'queued', NOW, { parentId: 'root' })
   const screen = taskScreen([root, child, sibling])
   const treeUi: PanelUi = { ...INITIAL_UI, tab: 'timeline', timelineSelection: 'child', selectedId: 'child' }
-  const treeLines = text(screen, treeUi, 110).split('\n')
+  const treeLines = text(screen, treeUi, 80).split('\n')
 
-  expect(treeLines.every(line => cellWidth(line) <= 110)).toBe(true)
+  expect(treeLines.every(line => cellWidth(line) <= 80)).toBe(true)
   expect(treeLines.some(line => line.includes(`├─ ◐ ${longTitle.slice(0, 8)}`))).toBe(true)
   expect(treeLines.some(line => line.includes('In progress'))).toBe(true)
   expect(treeLines.some(line => line.includes('0.00%'))).toBe(true)

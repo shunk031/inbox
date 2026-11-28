@@ -260,6 +260,7 @@ import {
   drawnState as makeDrawnState,
   hasSavedChange,
   isCurrent,
+  latestHiddenNote,
   MAX_TRIES,
   type ModSession,
   NO_SESSION,
@@ -269,7 +270,10 @@ import {
   resultsOrder,
   type SavedRecord,
   updating,
+  withDialog,
   withLoadedToolFields,
+  withPersonLine,
+  withoutDialog,
   type LoadedBy,
   withoutRowActions,
 } from './mod-sessions'
@@ -346,10 +350,7 @@ let lastTaskReportQueue = ''
 const PANE = 'inbox'
 
 function notePerson($: EngineInterface, line: string) {
-  return commit($, currentOwner(), s => ({
-    ...s,
-    turn: { ...s.turn, person: s.turn.person === null ? line : `${s.turn.person}\n\n${line}` },
-  }))
+  return commit($, currentOwner(), s => withPersonLine(s, line))
 }
 
 async function noteActivity($: EngineInterface, line: string) {
@@ -488,13 +489,14 @@ async function resume($: EngineInterface) {
 }
 
 async function openDialog($: EngineInterface, dialog: Dialog) {
-  await update($, DIALOGS, d => [...d.filter(x => x.key !== dialog.key), dialog])
+  await update($, DIALOGS, d => withDialog(d, dialog))
   void publishStatus($)
 }
 
 async function closeDialogs($: EngineInterface, key: string | null) {
-  if (!(await read($, DIALOGS)).some(d => key === null || d.key === key)) return
-  await update($, DIALOGS, d => (key === null ? [] : d.filter(x => x.key !== key)))
+  const before = await read($, DIALOGS)
+  if (withoutDialog(before, key).length === before.length) return
+  await update($, DIALOGS, d => withoutDialog(d, key))
   void publishStatus($)
 }
 
@@ -2126,40 +2128,32 @@ async function initializeInbox($: EngineInterface) {
     readVersion($),
     $.env.get('INBOX_RECORDED_ITEMS_ONLY').then(v => void (mod.recordedItemsOnly = isRecordedItemsOnly(v))),
   ])
-  const projectionPath = (await $.env.get('INBOX_TASK_PROJECTION_PATH')) ?? null
-  taskProjection = modTaskProjection(
+  taskProjection = await modTaskProjection(
     {
-      exists: path => $.fs.exists(path),
-      read: path => $.fs.read(path),
-      write: (path, text) => $.fs.write(path, text),
+      exists: p => $.fs.exists(p),
+      read: p => $.fs.read(p),
+      write: (p, t) => $.fs.write(p, t),
       home: () => $.env.get('HOME'),
+      handoff: () => $.env.get('INBOX_TASK_TREE_HANDOFF'),
+      projection: () => $.env.get('INBOX_TASK_PROJECTION_PATH'),
       now: () => $.clock.now(),
-      log: text => $.ui.log(text, { to: 'debug' }),
+      log: t => $.ui.log(t, { to: 'debug' }),
     },
     processRun($),
-    () => `${Date.now()}-${Math.random()}`,
-    projectionPath,
   )
   const feed = await startFeed($)
   mod.isOn = true
   mod.toolsRefused = false
   paneState.compareRedrawAt = null
-  const refused = () => {
-    mod.toolsRefused = true
-  }
   await Promise.all([
     registerInboxCommand($),
-    ...agentTools(CLAUDE_CODE).map(tool => $.tool.register(tool).catch(refused)),
+    ...agentTools(CLAUDE_CODE).map(tool => $.tool.register(tool).catch(() => void (mod.toolsRefused = true))),
   ])
   if (mod.toolsRefused) await redrawPane($)
-  for (const interval of mod.intervals) interval.cancel()
+  mod.intervals.forEach(i => i.cancel())
   mod.intervals = [
-    $.clock.every(60_000, () => {
-      void tick($)
-    }),
-    $.clock.every(PR_POLL_MS, () => {
-      void pollPrs($)
-    }),
+    $.clock.every(60_000, () => void tick($)),
+    $.clock.every(PR_POLL_MS, () => void pollPrs($)),
     ...(feed ? [$.clock.every(FEED_POLL_MS, () => void feed())] : []),
   ]
   await loadConversation($, await $.session.id(), 'mod-start')
@@ -2282,6 +2276,12 @@ async function applyConversation(
     )) === id
   if (!isLoading()) return
   if (saved !== null) await bringBack($, parent ?? saved.session, isLoading, parent !== undefined)
+  if (isLoading())
+    await taskProjection?.applyHandoff(
+      id,
+      () => read($, SESSION),
+      t => replaceDrawn($, s => (isLoading() && !s.taskTree.length ? { ...s, taskTree: t } : s)),
+    )
   const { ledger, presence } = await read($, SESSION)
   const isEmpty = isBlankLedger(ledger)
   const needsCatchUp =
@@ -3115,6 +3115,7 @@ export const register: Register = on => {
         : { rowPad: blankLine, settledPad: 0, buttonGap: 2, isFoldGapped: true }
     const [
       {
+        patrolOwners,
         prViews: prState,
         lastActions,
         notes,
@@ -3474,6 +3475,7 @@ export const register: Register = on => {
         view,
         timelineTaskTree,
         taskReportQueue,
+        patrolOwners,
         taskPrStates,
         taskPrCiStates,
         now,
@@ -3484,11 +3486,11 @@ export const register: Register = on => {
       handlers,
     )
     const openIds = openRowIds(view)
-    const drawnIds = new Set([...openIds.needsYou, ...openIds.findings, ...prRowIds(shownPrs)])
-    const lineNote = Object.entries(notes)
-      .filter(([id, n]) => !drawnIds.has(id) && now - n.at < SETTLED_MS)
-      .map(([, n]) => n)
-      .sort((a, b) => b.at - a.at)[0]
+    const lineNote = latestHiddenNote(
+      notes,
+      new Set([...openIds.needsYou, ...openIds.findings, ...prRowIds(shownPrs)]),
+      now,
+    )
 
     const keyList = helpKeys(look, mod.isNextBuild, shownTab, statusPressRows.length > 0, true)
     const keyColumn = Math.max(0, ...keyList.map(k => cellWidth(k.keys))) + 2

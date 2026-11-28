@@ -52,7 +52,7 @@ test('an open linked PR shows its CI in the Timeline row and detail', () => {
   expect(result.selected?.details[0]).toEqual({ label: 'Latest report', text: 'No report yet · PR open · CI passing' })
 })
 
-test('an older report is hidden without changing saved status', () => {
+test('an older report stays visible with its age while keeping saved status unchanged', () => {
   const task = {
     ...owner('task', 'worker'),
     status: 'queued',
@@ -67,7 +67,45 @@ test('an older report is hidden without changing saved status', () => {
     { taskPrStates: {}, taskPrCiStates: {} } as never,
     30_000,
   )
-  expect(result.rows[0]?.reportLine).toBe('No report yet')
-  expect(result.selected?.details[0]).toEqual({ label: 'Latest report', text: 'No report yet' })
+  expect(result.rows[0]?.reportLine).toBe('STATUS stale report · now')
+  expect(result.selected?.details[0]).toEqual({ label: 'Latest report', text: 'STATUS stale report · now' })
   expect(taskTreeWithReports([task] as never, events)[0]?.status).toBe('queued')
+})
+
+test('picks up plain root messages, ignores patrol system lines, and only auto-completes targeted DONE', () => {
+  const tasks = [
+    { ...owner('umbrella', 'root-a'), status: 'working', history: [{ at: 1_000, source: 'agent', kind: 'created' }] },
+    { ...owner('sub-item', 'root-b'), status: 'working', history: [{ at: 1_000, source: 'agent', kind: 'created' }] },
+    { ...owner('remote-item', 'korch', 'gpu-box'), status: 'working', history: [] },
+  ] as TaskTree
+  const events = queue(
+    { seq: 1, t: 10, kind: 'findings', from: 'patrol', text: 'system notice' },
+    { seq: 2, t: 11, kind: 'message', from: 'root-a', text: 'DONE unrelated cleanup finished' },
+    { seq: 3, t: 12, kind: 'message', from: 'root-b', text: 'DONE sub-item: shipped cleanly' },
+    { seq: 4, t: 13, kind: 'message', from: 'root-a', text: 'root-a: waiting on CI rerun' },
+  )
+  const patrolOwners = [
+    {
+      machine: 'gpu-box',
+      agent: 'korch',
+      state: 'done' as const,
+      detail: '2 · Waiting on user choice',
+      at: 20_000,
+      feedSource: '/feeds/herdr-gpu-box.json',
+    },
+  ]
+  const reports = taskOwnerReports(tasks, events, patrolOwners)
+  expect(reports.umbrella?.line).toBe('root-a: waiting on CI rerun')
+  expect(reports['sub-item']?.targetsTask).toBe(true)
+  expect(reports['remote-item']?.line).toBe('2 · Waiting on user choice')
+
+  const derived = taskTreeWithReports(tasks, events, patrolOwners)
+  expect(derived.map(t => [t.id, t.status])).toEqual([
+    ['umbrella', 'working'],
+    ['sub-item', 'done'],
+    ['remote-item', 'working'],
+  ])
+
+  const untargetedDone = queue({ seq: 5, t: 15, kind: 'message', from: 'root-a', text: 'DONE small subtask' })
+  expect(taskTreeWithReports(tasks, untargetedDone)[0]?.status).toBe('working')
 })

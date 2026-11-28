@@ -1,5 +1,5 @@
 import type { PaneBase, PaneHandlers, PaneSvg } from './pane-context'
-import type { TaskPrCiState, TaskPrState, TaskTree } from '../types'
+import type { PatrolOwnerSnapshot, TaskPrCiState, TaskPrState, TaskTree } from '../types'
 import { cellWidth, cutToCells } from './text'
 import { desktopTextPt } from './desktop-metrics'
 import { wrapText } from './line-wrap'
@@ -33,6 +33,7 @@ type TimelinePaneBase = Pick<
   bodyColumns: number
   timelineTaskTree: TaskTree
   taskReportQueue: string
+  patrolOwners?: readonly PatrolOwnerSnapshot[]
   taskPrStates: Record<string, TaskPrState>
   taskPrCiStates: Record<string, TaskPrCiState>
   now: number
@@ -61,6 +62,7 @@ export function paneTimeline(context: TimelinePaneBase, handlers: TimelinePaneHa
     timelineDetailOpen,
     timelineTaskTree,
     taskReportQueue,
+    patrolOwners,
     taskPrStates,
     taskPrCiStates,
     now,
@@ -79,6 +81,8 @@ export function paneTimeline(context: TimelinePaneBase, handlers: TimelinePaneHa
     taskReportQueue,
     { taskPrStates, taskPrCiStates },
     now,
+    false,
+    patrolOwners ?? [],
   )
   const toggleCompletedFold = async (id: string) => {
     if (timelineDetailOpen) await closeTimelineDetail()
@@ -135,8 +139,13 @@ export function paneTimeline(context: TimelinePaneBase, handlers: TimelinePaneHa
           const selected = row.task.id === page.selected?.row.task.id
           const selection = selected ? page.selected : null
           const rowLead = `${selected ? '> ' : '  '}${row.prefix}${row.mark} `
-          const suffix = row.isCompletedFold ? '' : ` · ${row.statusLabel} · ${row.percent}`
-          const barWidth = row.isCompletedFold ? 0 : timelineRowBarWidth(context.bodyColumns)
+          const ownerSuffix = row.ownerLabel ? ` · ${row.ownerLabel}` : ''
+          const suffix = row.isCompletedFold
+            ? ''
+            : row.hasChildren
+              ? ` · ${row.statusLabel}${ownerSuffix} · ${row.percent}`
+              : ` · ${row.statusLabel}${ownerSuffix}`
+          const barWidth = !row.isCompletedFold && row.hasChildren ? timelineRowBarWidth(context.bodyColumns) : 0
           const titleCells = Math.max(
             1,
             context.bodyColumns - cellWidth(rowLead) - cellWidth(suffix) - (barWidth ? 12 : 0),
@@ -159,7 +168,7 @@ export function paneTimeline(context: TimelinePaneBase, handlers: TimelinePaneHa
                   <Box flexDirection="row" flexShrink={0}>
                     {barWidth ? <Text color={pal.muted}>{'  '}</Text> : null}
                     {barWidth ? rowBar(row, barWidth) : null}
-                    <Text color={pal.muted}>{` · ${row.statusLabel} · ${row.percent}`}</Text>
+                    <Text color={pal.muted}>{suffix}</Text>
                   </Box>
                 ) : null}
               </Box>
@@ -301,9 +310,10 @@ export function paneTimeline(context: TimelinePaneBase, handlers: TimelinePaneHa
             const chipLeadWidth = titleLeadWidth
             const chipLead = terminalTreeLead(row, chipLeadWidth)
             const warningLead = terminalTreeLead(row, titleLeadWidth)
-            const percent = row.isCompletedFold ? '' : row.percent.padStart(7)
-            const barWidth = row.isCompletedFold ? 0 : timelineRowBarWidth(bodyColumns)
-            const progressCells = row.isCompletedFold ? 0 : cellWidth(percent) + (barWidth ? 13 : 2)
+            const showsProgress = !row.isCompletedFold && row.hasChildren
+            const percent = showsProgress ? row.percent.padStart(7) : ''
+            const barWidth = showsProgress ? timelineRowBarWidth(bodyColumns) : 0
+            const progressCells = showsProgress ? cellWidth(percent) + (barWidth ? 13 : 2) : 0
             const titleCells = Math.max(1, bodyColumns - 2 - cellWidth(rowLead) - progressCells)
             const title =
               cellWidth(row.task.title) > titleCells
@@ -347,13 +357,19 @@ export function paneTimeline(context: TimelinePaneBase, handlers: TimelinePaneHa
                       )}
                     </Button>
                   </Box>
-                  {!row.isCompletedFold ? (
+                  {showsProgress ? (
                     <Box key={`timeline-row-progress-${row.task.id}`} flexDirection="row" flexShrink={0}>
                       <Box key={`timeline-row-bar-gap-${row.task.id}`} width={2} flexShrink={0}>
                         <Text>{'  '}</Text>
                       </Box>
-                      {barWidth ? rowBar(row, barWidth) : null}
-                      <Text color={color(row.tone)}>{`${barWidth ? ' ' : ''}${percent}`}</Text>
+                      {barWidth ? (
+                        <Box key={`timeline-row-bar-${row.task.id}`} flexDirection="row" flexShrink={0}>
+                          {rowBar(row, barWidth)}
+                        </Box>
+                      ) : null}
+                      <Box key={`timeline-row-percent-${row.task.id}`} flexShrink={0}>
+                        <Text color={color(row.tone)}>{`${barWidth ? ' ' : ''}${percent}`}</Text>
+                      </Box>
                     </Box>
                   ) : null}
                 </Box>
@@ -381,6 +397,9 @@ export function paneTimeline(context: TimelinePaneBase, handlers: TimelinePaneHa
                       <Text>{chipLead}</Text>
                     </Box>
                     {chip(row.statusLabel, row.tone, `timeline-chip-${row.task.id}`)}
+                    {row.ownerLabel ? (
+                      <Text color={row.status === 'stalled' ? color('error') : pal.muted}>{`  ${row.ownerLabel}`}</Text>
+                    ) : null}
                   </Box>
                 ) : null}
                 {row.warnings.map(warning => (

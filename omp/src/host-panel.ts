@@ -77,9 +77,19 @@ export function panelCalls(context: HostContext, sessions: SessionCalls, herdrAs
       const taskReportQueue = (await deps.taskReportQueue?.()) ?? ''
       const now = deps.now()
 
+      const patrolOwners = s.ledger.patrolOwners ?? []
+
       return {
-        view: sessionView(s, now, deps.settleWindowMs, holds, {}, taskTreeWithReports(s.taskTree, taskReportQueue)),
+        view: sessionView(
+          s,
+          now,
+          deps.settleWindowMs,
+          holds,
+          {},
+          taskTreeWithReports(s.taskTree, taskReportQueue, patrolOwners),
+        ),
         taskReportQueue,
+        patrolOwners,
         taskReportAt: now,
         taskPrStates: s.taskPrStates,
         taskPrCiStates: s.taskPrCiStates,

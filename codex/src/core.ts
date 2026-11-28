@@ -139,6 +139,7 @@ export type View = SessionView & {
 export type TabView = View & {
   /** The newest owner report queue, read by the server for the Timeline. */
   taskReportQueue?: string
+  patrolOwners?: SessionState['ledger']['patrolOwners']
   taskPrStates?: SessionState['taskPrStates']
   taskPrCiStates?: SessionState['taskPrCiStates']
   hooksTrust?: HooksTrust

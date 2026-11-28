@@ -4,7 +4,7 @@ import { currentTaskText } from './task-text'
 import { taskFactsAfterTreeUpdate } from './task-mismatches'
 import { pruneFinishedTaskRoots } from './task-prune'
 import { TASK_HISTORY_LIMIT, TASK_NODE_LIMIT } from './task-tree'
-import type { Session, TaskNode, TaskOwner, TaskStatusMismatch, TaskTree } from '../types'
+import type { Session, TaskHistoryEvent, TaskNode, TaskOwner, TaskStatusMismatch, TaskTree } from '../types'
 
 const TASK_PROJECTION_VERSION = 1
 
@@ -18,20 +18,28 @@ export type ProjectionFiles = {
 
 type TaskTreeExportWarning = 'status-conflict'
 
+type ExportedTaskNode = {
+  id: string
+  parent_id: string | null
+  title: string
+  status: TaskNode['status']
+  created_at: string
+  updated_at: string
+  weight: number
+  detail: string
+  notes: string[]
+  history: TaskHistoryEvent[]
+  owner: TaskOwner | null
+  pr: string | null
+  issue: string | null
+  warnings: TaskTreeExportWarning[]
+}
+
 type TaskTreeExport = {
   schema: 1
   session_id: string
   saved_at: string
-  tasks: {
-    id: string
-    parent_id: string | null
-    title: string
-    status: TaskNode['status']
-    updated_at: string
-    owner: TaskOwner | null
-    pr: string | null
-    warnings: TaskTreeExportWarning[]
-  }[]
+  tasks: ExportedTaskNode[]
 }
 
 type AtomicProjectionFiles = {
@@ -77,11 +85,111 @@ export function taskTreeExport(
       parent_id: task.parentId,
       title: task.title,
       status: task.status,
+      created_at: new Date(task.createdAt).toISOString(),
       updated_at: new Date(task.updatedAt).toISOString(),
+      weight: task.weight,
+      detail: task.detail,
+      notes: [...task.notes],
+      history: task.history.map(event => ({ ...event })),
       owner: task.links?.owner ? { ...task.links.owner } : null,
       pr: task.links?.pr ?? null,
+      issue: task.links?.issue ?? null,
       warnings: [...(warningKeys.get(task.id) ?? [])],
     })),
+  }
+}
+
+const VALID_TASK_STATUSES: readonly TaskNode['status'][] = ['working', 'queued', 'waits-on-other', 'done', 'dropped']
+const VALID_HISTORY_KINDS: readonly TaskHistoryEvent['kind'][] = [
+  'created',
+  'updated',
+  'moved',
+  'completed',
+  'detail',
+  'note',
+  'imported',
+]
+
+function parseTimestamp(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+  }
+  return fallback
+}
+
+/** Restores open tasks from a previous session's exported snapshot while preserving timestamps and history. */
+export function taskTreeFromExport(text: string, currentSessionId: string, now: number): TaskTree | null {
+  try {
+    const parsed = JSON.parse(text) as Partial<TaskTreeExport>
+    if (parsed?.schema !== 1 || !Array.isArray(parsed.tasks)) return null
+    if (typeof parsed.session_id === 'string' && parsed.session_id === currentSessionId) return null
+    const rawTasks = (parsed.tasks as unknown[]).filter(
+      (task): task is Partial<ExportedTaskNode> =>
+        !!task &&
+        typeof task === 'object' &&
+        typeof (task as Partial<ExportedTaskNode>).id === 'string' &&
+        (task as Partial<ExportedTaskNode>).id!.trim().length > 0 &&
+        typeof (task as Partial<ExportedTaskNode>).title === 'string' &&
+        (task as Partial<ExportedTaskNode>).title!.trim().length > 0 &&
+        typeof (task as Partial<ExportedTaskNode>).status === 'string' &&
+        VALID_TASK_STATUSES.includes((task as Partial<ExportedTaskNode>).status as TaskNode['status']) &&
+        (task as Partial<ExportedTaskNode>).status !== 'done' &&
+        (task as Partial<ExportedTaskNode>).status !== 'dropped',
+    )
+    const openIds = new Set(rawTasks.map(task => task.id!.trim()))
+    const seen = new Set<string>()
+    const tree: TaskTree = []
+    for (const raw of rawTasks) {
+      if (tree.length >= TASK_NODE_LIMIT) break
+      const id = raw.id!.trim()
+      if (seen.has(id)) continue
+      seen.add(id)
+      const updatedAt = parseTimestamp(raw.updated_at, now)
+      const createdAt = parseTimestamp(raw.created_at, updatedAt)
+      const parentId =
+        typeof raw.parent_id === 'string' && openIds.has(raw.parent_id.trim()) && raw.parent_id.trim() !== id
+          ? raw.parent_id.trim()
+          : null
+      const weight = typeof raw.weight === 'number' && Number.isFinite(raw.weight) && raw.weight >= 0.1 ? raw.weight : 1
+      const detail = typeof raw.detail === 'string' ? raw.detail : ''
+      const notes = Array.isArray(raw.notes) ? raw.notes.filter((note): note is string => typeof note === 'string') : []
+      const history: TaskHistoryEvent[] = Array.isArray(raw.history)
+        ? raw.history
+            .filter(
+              (event): event is TaskHistoryEvent =>
+                !!event &&
+                typeof event === 'object' &&
+                Number.isFinite(event.at) &&
+                typeof event.source === 'string' &&
+                event.source.length > 0 &&
+                VALID_HISTORY_KINDS.includes(event.kind),
+            )
+            .slice(-TASK_HISTORY_LIMIT)
+        : [{ at: createdAt, source: 'handoff', kind: 'imported' }]
+      const links: TaskNode['links'] = {}
+      if (raw.owner && typeof raw.owner.agent === 'string' && typeof raw.owner.machine === 'string')
+        links.owner = { agent: raw.owner.agent.trim(), machine: raw.owner.machine.trim() }
+      if (typeof raw.pr === 'string' && raw.pr.trim()) links.pr = raw.pr.trim()
+      if (typeof raw.issue === 'string' && raw.issue.trim()) links.issue = raw.issue.trim()
+      tree.push({
+        id,
+        parentId,
+        status: raw.status as TaskNode['status'],
+        weight,
+        title: raw.title!.trim(),
+        detail,
+        notes,
+        createdAt,
+        updatedAt,
+        history: history.length > 0 ? history : [{ at: createdAt, source: 'handoff', kind: 'imported' }],
+        ...(Object.keys(links).length > 0 ? { links } : {}),
+      })
+    }
+    return tree.length > 0 ? tree : null
+  } catch {
+    return null
   }
 }
 
@@ -122,7 +230,7 @@ const taskProjectionFeed = (tree: TaskTree, now: number): Feed => ({
 })
 
 function importedStatus(state: FeedEntry['state']): TaskNode['status'] {
-  return state === 'blocked' ? 'waits-on-other' : state
+  return state === 'blocked' ? 'waits-on-other' : state === 'idle' ? 'working' : state
 }
 
 /** Merges hand-written entries without replacing saved status or non-empty current text. */

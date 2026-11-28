@@ -69,7 +69,7 @@ test('omp polls a local task owner through its host runner and derives the stall
   writeFileSync(join(w.dir, 'sessions', 's1.json'), JSON.stringify({ ...state(), taskTree: [ownerTask] }))
   w.execResults.set('herdr', {
     code: 0,
-    stdout: JSON.stringify({ result: { agent: { agent_status: 'idle' } } }),
+    stdout: JSON.stringify({ result: { agent: { agent_status: 'blocked' } } }),
   })
 
   await inbox.openPanel(makeCtx(), w.clock)

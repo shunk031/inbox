@@ -413,17 +413,18 @@ test('terminal Timeline aligns percentages, strips rows, and separates only top-
     expect(element?.props.backgroundColor, `${id} has no alternate band`).toBeUndefined()
   }
 
-  const percentages = await Promise.all(
-    ['zero', 'forty', 'forty-done'].map(async id => (await row(id))?.text.match(/ {1,3}(?:0|40|100)\.00%/)?.[0]),
-  )
-  expect(percentages).toEqual(['   0.00%', '  40.00%', ' 100.00%'])
-  expect(percentages.map(text => cellWidth(text ?? ''))).toEqual([8, 8, 8])
-  const bars = await Promise.all(
-    ['zero', 'forty', 'forty-done'].map(
-      async id => (await pane.find({ key: `timeline-row-progress-${id}` }))?.text.match(/[━─]+/u)?.[0] ?? '',
-    ),
-  )
-  expect(bars.map(text => cellWidth(text))).toEqual([10, 10, 10])
+  for (const [id, expected] of [
+    ['forty', '  40.00%'],
+    ['forty-open', '   0.00%'],
+  ] as const) {
+    const pct = (await row(id))?.text.match(/ {1,3}(?:0|40|100)\.00%/)?.[0]
+    expect(pct).toBe(expected)
+    expect(cellWidth(pct ?? '')).toBe(8)
+    const bar = (await pane.find({ key: `timeline-row-progress-${id}` }))?.text.match(/[━─]+/u)?.[0] ?? ''
+    expect(cellWidth(bar)).toBe(10)
+  }
+  expect(await pane.find({ key: 'timeline-row-progress-zero' })).toBeUndefined()
+  expect(await pane.find({ key: 'timeline-row-progress-forty-done' })).toBeUndefined()
   const text = (await pane.findAll({ type: 'Text' })).map(node => node.text)
   expect(
     text.some(line => line.trim() === '3'),
@@ -476,7 +477,8 @@ test('the desktop Timeline keeps its inline tree and draws sized SVG progress ba
     (await pane.findAll({ type: 'Button' })).filter(button => button.key?.startsWith('timeline-title-')),
   ).toHaveLength(3)
   const bars = await pane.findAll({ type: 'Svg' })
-  expect(bars).toHaveLength(4)
+  expect(bars).toHaveLength(3)
+  expect(await pane.find({ key: 'timeline-row-bar-leaf' })).toBeUndefined()
   expect(bars[0]?.props.width).toBe(118 * 8.8)
   expect(bars[0]?.props.source).toContain('textLength="1038.4"')
   const text = (await pane.findAll({ type: 'Text' })).map(node => node.text)
