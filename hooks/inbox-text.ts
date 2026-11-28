@@ -22,9 +22,6 @@ export function isAutoInboxPrompt(text: string | null): boolean {
   return text?.startsWith(AUTO_INBOX_PROMPT_MARK) ?? false
 }
 
-export const latestPersonIsAutoInboxPrompt = (transcript: string | null | undefined) =>
-  transcript?.slice(transcript.lastIndexOf('\nPerson: ') + 1).startsWith(`Person: ${AUTO_INBOX_PROMPT_MARK}`) ?? false
-
 function surfaceAtStart(host: Host): string {
   return host.surface.charAt(0).toUpperCase() + host.surface.slice(1)
 }

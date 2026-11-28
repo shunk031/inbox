@@ -63,9 +63,8 @@ import {
   taskNotice,
   waitsOnDelegate,
 } from './children'
-import { CATCH_UP_CALL, isRecordedItemsOnly, runUpdates } from './session-host'
+import { askOverConversation, isRecordedItemsOnly, runUpdates } from './session-host'
 import type { Ask, CatchUpReply, SessionHost } from './session-host'
-import { heardCall } from './call-record'
 import { fetchPrs as fetchSessionPrs, fetchTaskOwnerFacts, isPrFetchDue, taskPrUrls } from './host-prs'
 import { tabPrs, type FetchAsk } from './pr-fetch'
 import { prSharedStore } from './mod-pr-shared'
@@ -87,9 +86,14 @@ import { FEED_POLL_MS, startModFeed } from './mod-feed'
 import { tasksRunBy } from './reply-parse'
 import { CLAUDE_CODE, guidedCloseDescription } from './model-text'
 import { tasksDescription } from './tool-descriptions'
-import { statusCarryTextForSession, screenText, unrecordedDecisionsText, type ScreenTab } from './inbox-text'
-import { catchUpPrompt, dialogActivity, dialogQuestions, toolActivity, transcriptCatchUpPrompt } from './catch-up-text'
-import { systemText } from './ledger-prompt'
+import {
+  isAutoInboxPrompt,
+  statusCarryTextForSession,
+  screenText,
+  unrecordedDecisionsText,
+  type ScreenTab,
+} from './inbox-text'
+import { catchUpPrompt, dialogActivity, dialogQuestions, toolActivity } from './catch-up-text'
 import { readInboxInstructions } from './mod-instructions'
 import {
   commandRowLine,
@@ -104,7 +108,7 @@ import {
   stopKindOf,
   stopOfMessage,
   TASKS_TOOL,
-  transcriptText,
+  transcriptAndLatestPerson,
   TURN_BOX_TOOL,
   turnBoxText,
 } from './claude'
@@ -866,10 +870,10 @@ function catchUpStatus($: EngineInterface, owner: Owner, transcript: string): St
 /** Builds a catch-up answer from a conversation fork or its transcript. */
 async function catchUpReply($: EngineInterface, owner: Owner): Promise<CatchUpReply> {
   if (!isCurrent(owner)) return { kind: 'failed', heard: null }
-  const [{ ledger }, shown, transcript] = await Promise.all([
+  const [{ ledger }, shown, { transcript, latestPerson }] = await Promise.all([
     read($, SESSION),
     screen($),
-    $.session.messages().then(transcriptText),
+    $.session.messages().then(transcriptAndLatestPerson),
   ])
   const statusCall = transcript ? catchUpStatus($, owner, transcript) : null
   const forkedAt = await $.clock.now()
@@ -879,11 +883,20 @@ async function catchUpReply($: EngineInterface, owner: Owner): Promise<CatchUpRe
   // A fork has nothing to read until this process sends its first request,
   // as after a resume. The model then reads the transcript instead, uncached.
   if (!forked.isAnswered && forked.reason === 'nothing-to-fork')
-    return transcriptReply($, owner, ledger, shown, transcript)
+    return transcriptReply($, owner, ledger, shown, transcript, latestPerson)
   const text = forked.isAnswered ? forked.text : null
   const heard = { text, report: callReport(forked), thrown: null, ms: (await $.clock.now()) - forkedAt }
 
-  return text === null ? { kind: 'failed', heard } : { kind: 'reply', text, source: null, statusCall, heard }
+  return text === null
+    ? { kind: 'failed', heard }
+    : {
+        kind: 'reply',
+        text,
+        source: null,
+        statusCall,
+        heard,
+        fromAutomaticPrompt: isAutoInboxPrompt(latestPerson),
+      }
 }
 /** Catches up from the transcript when no fork is available. */
 async function transcriptReply(
@@ -892,18 +905,23 @@ async function transcriptReply(
   ledger: Ledger,
   shown: string,
   transcript: string | null,
+  latestPerson: string,
 ): Promise<CatchUpReply> {
   if (!transcript) return { kind: 'unreadable' }
-  const statusCall = catchUpStatus($, owner, transcript)
-  const prompt = transcriptCatchUpPrompt(ledger, shown, transcript)
-  const ask: Ask = (p, system, _kind, report) => askInboxModel($, p, system, 90_000, report)
-  const instructions = await readPersonInstructions($)
-  const heard = await heardCall(ask, prompt, systemText(CLAUDE_CODE, instructions), CATCH_UP_CALL, () => $.clock.now())
-  if (!isCurrent(owner)) return { kind: 'failed', heard: null }
-
-  return heard.text === null
-    ? { kind: 'failed', heard }
-    : { kind: 'reply', text: heard.text, source: transcript, statusCall, heard }
+  const host = hostOf($, owner)
+  const reply = await askOverConversation(
+    {
+      ...host,
+      ask: (prompt, system, _kind, report) =>
+        isCurrent(owner) ? askInboxModel($, prompt, system, 90_000, report) : Promise.resolve(null),
+    },
+    CLAUDE_CODE,
+    { ledger },
+    shown,
+    transcript,
+    latestPerson,
+  )
+  return isCurrent(owner) ? reply : { kind: 'failed', heard: null }
 }
 /** Marks the ledger behind, then catches up after a load may have missed turns. */
 async function catchUpNow($: EngineInterface) {

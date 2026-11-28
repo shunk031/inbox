@@ -6,7 +6,8 @@ import { noteCommandOutput } from '../hooks/session-turns'
 import { sessionView } from '../hooks/session-view'
 import { askOverConversation, reconcileUpdateStatus, runUpdates } from '../hooks/session-host'
 import { cutOffUpdate } from '../hooks/mod-sessions'
-import type { CallKind, CatchUpReply } from '../hooks/session-host'
+import type { CallKind, CatchUpReply, UpdateHost } from '../hooks/session-host'
+import { AUTO_INBOX_PROMPT_MARK } from '../hooks/inbox-text'
 import { CLAUDE_CODE } from '../hooks/model-text'
 import { STATUS_SYSTEM } from '../hooks/status-prompt'
 import type { StatusCall } from '../hooks/status-records'
@@ -49,6 +50,30 @@ const UNANSWERED: StatusCall = { exchange: { kind: 'catch-up', conversation: '' 
 const reading = (reply: CatchUpReply, calls: { catchUps: number; asks: number }) => ({
   ask: async () => (calls.asks++, null),
   catchUp: async () => (calls.catchUps++, reply),
+})
+
+type Sender = NonNullable<UpdateHost<Session>['sendUnrecordedPrompt']>
+const runWithSender = (host: UpdateHost<Session>, send: Sender, options: Partial<UpdateHost<Session>> = {}) =>
+  runUpdates({ ...host, ...options, recordedItemsOnly: true, background: () => {}, sendUnrecordedPrompt: send })
+
+test('an automated prompt waits for the next person-started catch-up', async () => {
+  const { host } = fakeHost(async () => 'NEW: decide | - | Which cache? | Redis / memory | Redis | - | Redis.')
+  await host.update(s => {
+    const next = finishTurn(s, 'Redis.')
+    next.pending = next.pending.map(entry => ({ ...entry, ex: { ...entry.ex, person: AUTO_INBOX_PROMPT_MARK } }))
+    return next
+  })
+  const sent: string[] = []
+  const send: Sender = async (_s, text) => (sent.push(text), true)
+  await runWithSender(host, send)
+  expect(sent).toHaveLength(0)
+  await host.update(s => ({ ...s, presence: { ...s.presence, ledgerState: 'behind' } }))
+  const conversation = `Person: ${AUTO_INBOX_PROMPT_MARK}\nAgent: Earlier reminder.\nPerson: I prefer Redis.\nAgent: Redis.`
+  const reply = await askOverConversation(host, CLAUDE_CODE, await host.read(), '', conversation, 'I prefer Redis.')
+  await runWithSender(host, send, { catchUp: async () => reply })
+  expect(sent).toHaveLength(1)
+  expect(sent[0]?.startsWith(`${AUTO_INBOX_PROMPT_MARK}\n`)).toBe(true)
+  expect(sent[0]).toContain('Which cache?')
 })
 
 test('a failed update catches up over the whole conversation instead of retrying its exchange', async () => {

@@ -2,7 +2,6 @@ import type { Run } from './gh'
 
 export const HERDR_PROMPT_COMMAND = 'INBOX_HERDR_PROMPT_COMMAND'
 export const HERDR_PROMPT_TIMEOUT_MS = 5000
-
 type PromptCalls = { run: Run; env: () => Promise<readonly (string | undefined)[]> }
 
 async function p(calls: PromptCalls, update?: () => Promise<void>) {
@@ -14,7 +13,6 @@ async function p(calls: PromptCalls, update?: () => Promise<void>) {
   if (update && sender) void update()
   return update && sender ? { s: true } : sender ? { sendUnrecordedPrompt: sender } : {}
 }
-
 export async function runHerdrPromptIfEmpty(
   run: Run,
   command: string | null | undefined,

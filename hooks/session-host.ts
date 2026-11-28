@@ -3,7 +3,7 @@ import type { Update } from './reply-parse'
 import { isPersonsAnswer } from './ledger-update'
 import { systemText, buildPrompt } from './ledger-prompt'
 import { transcriptCatchUpPrompt } from './catch-up-text'
-import { isAutoInboxPrompt, latestPersonIsAutoInboxPrompt, unrecordedDecisionsPrompt } from './inbox-text'
+import { isAutoInboxPrompt, unrecordedDecisionsPrompt } from './inbox-text'
 import type { Host } from './model-text'
 import type { GhRun, PrShared } from './pr-fetch'
 import type { Effect } from './press-reducer'
@@ -63,7 +63,7 @@ export function orderedKeys(): { run<T>(key: string, fn: () => Promise<T>): Prom
 export type { CallKind }
 
 /** The kind of a catch-up's ledger call. */
-export const CATCH_UP_CALL: CallKind = { call: 'ledger', reads: 'catch-up' }
+const CATCH_UP_CALL: CallKind = { call: 'ledger', reads: 'catch-up' }
 
 /**
  * What a host knows about one model call besides its answer: the model it asked for, the model that answered when
@@ -156,7 +156,14 @@ export type CatchUpReply =
    * `source` is the text the answer may quote code blocks from, or null when the model read the conversation itself.
    * `statusCall` is null when the host has nothing for the Status call to read, so it writes no Status.
    */
-  | { kind: 'reply'; text: string; source: string | null; statusCall: StatusCall | null; heard: HeardCall | null }
+  | {
+      kind: 'reply'
+      text: string
+      source: string | null
+      statusCall: StatusCall | null
+      heard: HeardCall | null
+      fromAutomaticPrompt?: boolean
+    }
   /** The model gave no answer. */
   | { kind: 'failed'; heard: HeardCall | null }
   /** There is no conversation to read, so the pending exchanges run instead. */
@@ -209,9 +216,10 @@ export function isRecordedItemsOnly(value: string | null | undefined): boolean {
 export async function askOverConversation(
   host: Pick<UpdateHost<Session>, 'ask' | 'now' | 'readPersonInstructions'>,
   names: Host,
-  s: Session,
+  s: Pick<Session, 'ledger'>,
   screen: string,
   conversation: string | null,
+  latestPerson: string | null = null,
 ): Promise<CatchUpReply> {
   if (!conversation) return { kind: 'unreadable' }
   const prompt = transcriptCatchUpPrompt(s.ledger, screen, conversation)
@@ -226,6 +234,7 @@ export async function askOverConversation(
         source: conversation,
         statusCall: { exchange: { kind: 'catch-up', conversation }, ask: host.ask },
         heard,
+        fromAutomaticPrompt: isAutoInboxPrompt(latestPerson),
       }
 }
 
@@ -312,11 +321,7 @@ export async function runUpdates<S extends Session>(host: UpdateHost<S>): Promis
               const noted = (x: S) => (reply.heard ? withCall(x, CATCH_UP_CALL, reply.heard, parsed !== null, at) : x)
               const after = await host.update(x => appliedCatchUp(noted(x), s, parsed, at))
               if (!parsed) return 'stop' as const
-              const exchange = reply.kind === 'reply' ? reply.statusCall?.exchange : undefined
-              await sendUnrecorded(
-                after,
-                exchange?.kind === 'catch-up' && latestPersonIsAutoInboxPrompt(exchange.conversation),
-              )
+              await sendUnrecorded(after, reply.kind === 'reply' && reply.fromAutomaticPrompt === true)
               if (reply.kind === 'reply' && reply.statusCall) followUp(writeStatus(after, reply.statusCall))
               continue
             }

@@ -3331,8 +3331,6 @@ var AUTO_INBOX_PROMPT_MARK = "\u3010\u81EA\u52D5\u30FBInbox\u3011";
 function isAutoInboxPrompt(text) {
   return text?.startsWith(AUTO_INBOX_PROMPT_MARK) ?? false;
 }
-var latestPersonIsAutoInboxPrompt = (transcript) => transcript?.slice(transcript.lastIndexOf(`
-Person: `) + 1).startsWith(`Person: ${AUTO_INBOX_PROMPT_MARK}`) ?? false;
 function surfaceAtStart(host) {
   return host.surface.charAt(0).toUpperCase() + host.surface.slice(1);
 }
@@ -13109,7 +13107,7 @@ var CATCH_UP_CALL = { call: "ledger", reads: "catch-up" };
 function isRecordedItemsOnly(value) {
   return value === "1" || value === "true";
 }
-async function askOverConversation(host, names, s, screen, conversation) {
+async function askOverConversation(host, names, s, screen, conversation, latestPerson = null) {
   if (!conversation)
     return { kind: "unreadable" };
   const prompt = transcriptCatchUpPrompt(s.ledger, screen, conversation);
@@ -13120,7 +13118,8 @@ async function askOverConversation(host, names, s, screen, conversation) {
     text: heard.text,
     source: conversation,
     statusCall: { exchange: { kind: "catch-up", conversation }, ask: host.ask },
-    heard
+    heard,
+    fromAutomaticPrompt: isAutoInboxPrompt(latestPerson)
   };
 }
 async function reconcileUpdateStatus(host) {
@@ -13186,8 +13185,7 @@ async function runUpdates(host) {
               const after = await host.update((x) => appliedCatchUp(noted(x), s, parsed, at));
               if (!parsed)
                 return "stop";
-              const exchange = reply.kind === "reply" ? reply.statusCall?.exchange : undefined;
-              await sendUnrecorded(after, exchange?.kind === "catch-up" && latestPersonIsAutoInboxPrompt(exchange.conversation));
+              await sendUnrecorded(after, reply.kind === "reply" && reply.fromAutomaticPrompt === true);
               if (reply.kind === "reply" && reply.statusCall)
                 followUp(writeStatus(after, reply.statusCall));
               continue;
@@ -14953,6 +14951,7 @@ var NL6 = `
 `;
 var TRANSCRIPT_MAX = 80000;
 var MESSAGE_MAX = 6000;
+var latestPersonText = (turns) => turns.findLast((turn) => turn.role === "person" && !!turn.text.trim() && !turn.text.trim().startsWith("inbox:"))?.text ?? "";
 function flattenConversation(turns) {
   const lines = [];
   for (const turn of turns) {
@@ -15153,7 +15152,10 @@ function sessionCalls(context) {
       ...deps.herdrPane && herdrPromptCommand ? {
         sendUnrecordedPrompt: (_s, text) => runHerdrPromptIfEmpty(run, herdrPromptCommand, deps.herdrPane, text)
       } : {},
-      catchUp: (s) => askOverConversation(host, OMP, s, screenText(OMP, openPanels.has(id), panelScreenTab(id)), conversationText(ctx))
+      catchUp: (s) => {
+        const turns = conversationOf(ctx.sessionManager.getBranch());
+        return askOverConversation(host, OMP, s, screenText(OMP, openPanels.has(id), panelScreenTab(id)), flattenConversation(turns), latestPersonText(turns));
+      }
     };
   }
   async function catchUpUnseen(ctx) {

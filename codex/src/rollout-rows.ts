@@ -101,12 +101,14 @@ export const record = (v: unknown): Payload => (v && typeof v === 'object' && !A
 
 export const textOf = (v: unknown): string => (isText(v) ? v : '')
 
-export const contentText = (content: unknown): string =>
-  (Array.isArray(content) ? content : [])
+export const contentText = (content: unknown, trim = true): string => {
+  const text = (Array.isArray(content) ? content : [])
     .map(part => textOf(record(part).text))
     .filter(Boolean)
     .join('\n')
-    .trim()
+
+  return trim ? text.trim() : text
+}
 
 export const jsonRecord = (raw: unknown): Payload => {
   try {

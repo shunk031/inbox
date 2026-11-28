@@ -303,12 +303,14 @@ export const runUpdates = (
       const isMoved = (await withCurrentRollout(s)) !== s
       const path = isMoved ? (await store.update(withCurrentRollout)).transcriptPath : s.transcriptPath
 
+      const rollout = await readRollout(path, s.root)
       return askOverConversation(
         { ask, now: store.now, readPersonInstructions },
         CODEX,
         s,
         screenText(CODEX, isTabOpen(s, now()), screenTabOf(s.shownTab)),
-        (await readRollout(path, s.root))?.conversation ?? null,
+        rollout?.conversation ?? null,
+        rollout?.latestPerson ?? null,
       )
     },
   })

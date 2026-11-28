@@ -4701,7 +4701,10 @@ async function subagentTaskName(path) {
 var isText = (v) => typeof v === "string";
 var record = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : {};
 var textOf2 = (v) => isText(v) ? v : "";
-var contentText = (content) => (Array.isArray(content) ? content : []).map((part) => textOf2(record(part).text)).filter(Boolean).join("\n").trim();
+var contentText = (content, trim = true) => {
+  const text2 = (Array.isArray(content) ? content : []).map((part) => textOf2(record(part).text)).filter(Boolean).join("\n");
+  return trim ? text2.trim() : text2;
+};
 var jsonRecord = (raw) => {
   try {
     return record(JSON.parse(textOf2(raw)));
@@ -4714,6 +4717,7 @@ var jsonRecord = (raw) => {
 var NL4 = "\n";
 var TRANSCRIPT_MAX = 8e4;
 var MESSAGE_MAX = 6e3;
+var latestPersonText = (turns) => turns.findLast((turn) => turn.role === "person" && !!turn.text.trim() && !turn.text.trim().startsWith("inbox:"))?.text ?? "";
 function flattenConversation(turns) {
   const lines = [];
   for (const turn of turns) {
@@ -5052,11 +5056,11 @@ function turnsOf(rows, cwd) {
   for (const row of rows) {
     const p = record(row.payload);
     const item = record(p.item);
-    if (isItem(row, "UserMessage")) person(contentText(item.content));
+    if (isItem(row, "UserMessage")) person(contentText(item.content, false));
     else if (isItem(row, "AgentMessage")) turns.push({ role: "agent", text: contentText(item.content), activity: [] });
     else if (isItem(row, "CommandExecution")) act(shellLines(commandText(item.command)));
     else if (row.type === "response_item") {
-      if (p.type === "message" && !hasMessageRows && p.role === "user") person(contentText(p.content));
+      if (p.type === "message" && !hasMessageRows && p.role === "user") person(contentText(p.content, false));
       else if (p.type === "message" && !hasMessageRows && p.role === "assistant")
         turns.push({ role: "agent", text: contentText(p.content), activity: [] });
       else act(callLines(p, hasCommandRows, cwd));
@@ -5103,7 +5107,12 @@ function turnRowsOf(lines, isWindow) {
 function rolloutOfLines(lines, cwd, currentTurnId) {
   const turns = rolloutTurns(lines, cwd);
   const earlier = turns.filter((t) => t.id !== currentTurnId && (t.isComplete || t.turns.some((x) => x.role === "person")));
-  return { conversation: flattenConversation(turns.flatMap((t) => t.turns)), earlierTurns: earlier.length };
+  const conversation = turns.flatMap((t) => t.turns);
+  return {
+    conversation: flattenConversation(conversation),
+    latestPerson: latestPersonText(conversation),
+    earlierTurns: earlier.length
+  };
 }
 
 // src/transcript.ts
