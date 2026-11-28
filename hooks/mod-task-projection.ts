@@ -57,18 +57,16 @@ export async function modTaskProjection(fs: ModProjectionFs, run: Run) {
   })
   const applyHandoff = async (
     sessionId: string,
-    read: () => Promise<Parameters<typeof exportTree>[2]>,
+    hasTasks: () => Promise<boolean>,
     writeTree: (tree: NonNullable<ReturnType<typeof taskTreeFromExport>>) => Promise<unknown>,
   ) => {
     const trimmed = (await fs.handoff())?.trim()
-    if (!trimmed || (await read()).taskTree.length > 0) return
+    if (!trimmed || (await hasTasks())) return
     try {
       if (!(await fs.exists(trimmed))) return
       const [text, now] = await Promise.all([fs.read(trimmed), fs.now()])
       const handoff = taskTreeFromExport(text, sessionId, now)
-      if (!handoff) return
-      await writeTree(handoff)
-      await exportTree(sessionId, { ...(await read()), taskTree: [] }, await read())
+      if (handoff) await writeTree(handoff)
     } catch {}
   }
   return {

@@ -185,6 +185,9 @@ describe('progress feed', () => {
       999999999,
     )
     expect(cleared.untrackedWork).toEqual([])
+    const clearedWhenMissing = applyFeedFiles(legacy, '/feed', [], 200)
+    expect(clearedWhenMissing.items).toEqual([])
+    expect(clearedWhenMissing.findings).toEqual([])
   })
 
   test('records 4-segment root and idle/done/unreachable patrol owners without creating findings for settled roots', () => {

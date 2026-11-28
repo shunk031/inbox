@@ -138,20 +138,37 @@ export function taskTreeFromExport(text: string, currentSessionId: string, now: 
         (task as Partial<ExportedTaskNode>).status !== 'done' &&
         (task as Partial<ExportedTaskNode>).status !== 'dropped',
     )
-    const openIds = new Set(rawTasks.map(task => task.id!.trim()))
+    const accepted: { id: string; raw: Partial<ExportedTaskNode> }[] = []
     const seen = new Set<string>()
-    const tree: TaskTree = []
     for (const raw of rawTasks) {
-      if (tree.length >= TASK_NODE_LIMIT) break
+      if (accepted.length >= TASK_NODE_LIMIT) break
       const id = raw.id!.trim()
       if (seen.has(id)) continue
       seen.add(id)
+      accepted.push({ id, raw })
+    }
+    const openIds = new Set(accepted.map(item => item.id))
+    const parentById = new Map<string, string | null>()
+    for (const { id, raw } of accepted) {
+      const candidate = typeof raw.parent_id === 'string' ? raw.parent_id.trim() : ''
+      parentById.set(id, candidate && openIds.has(candidate) && candidate !== id ? candidate : null)
+    }
+    const safeParent = (id: string): string | null => {
+      const parent = parentById.get(id) ?? null
+      if (!parent) return null
+      const trail = new Set<string>([id])
+      let current: string | null = parent
+      while (current !== null) {
+        if (trail.has(current)) return null
+        trail.add(current)
+        current = parentById.get(current) ?? null
+      }
+      return parent
+    }
+    const tree: TaskTree = accepted.map(({ id, raw }) => {
       const updatedAt = parseTimestamp(raw.updated_at, now)
       const createdAt = parseTimestamp(raw.created_at, updatedAt)
-      const parentId =
-        typeof raw.parent_id === 'string' && openIds.has(raw.parent_id.trim()) && raw.parent_id.trim() !== id
-          ? raw.parent_id.trim()
-          : null
+      const parentId = safeParent(id)
       const weight = typeof raw.weight === 'number' && Number.isFinite(raw.weight) && raw.weight >= 0.1 ? raw.weight : 1
       const detail = typeof raw.detail === 'string' ? raw.detail : ''
       const notes = Array.isArray(raw.notes) ? raw.notes.filter((note): note is string => typeof note === 'string') : []
@@ -169,11 +186,12 @@ export function taskTreeFromExport(text: string, currentSessionId: string, now: 
             .slice(-TASK_HISTORY_LIMIT)
         : [{ at: createdAt, source: 'handoff', kind: 'imported' }]
       const links: TaskNode['links'] = {}
-      if (raw.owner && typeof raw.owner.agent === 'string' && typeof raw.owner.machine === 'string')
-        links.owner = { agent: raw.owner.agent.trim(), machine: raw.owner.machine.trim() }
+      const ownerAgent = typeof raw.owner?.agent === 'string' ? raw.owner.agent.trim() : ''
+      const ownerMachine = typeof raw.owner?.machine === 'string' ? raw.owner.machine.trim() : ''
+      if (ownerAgent && ownerMachine) links.owner = { agent: ownerAgent, machine: ownerMachine }
       if (typeof raw.pr === 'string' && raw.pr.trim()) links.pr = raw.pr.trim()
       if (typeof raw.issue === 'string' && raw.issue.trim()) links.issue = raw.issue.trim()
-      tree.push({
+      return {
         id,
         parentId,
         status: raw.status as TaskNode['status'],
@@ -185,8 +203,8 @@ export function taskTreeFromExport(text: string, currentSessionId: string, now: 
         updatedAt,
         history: history.length > 0 ? history : [{ at: createdAt, source: 'handoff', kind: 'imported' }],
         ...(Object.keys(links).length > 0 ? { links } : {}),
-      })
-    }
+      }
+    })
     return tree.length > 0 ? tree : null
   } catch {
     return null

@@ -8,7 +8,6 @@ type TaskOwnerReport = { kind: ReportKind; line: string; at: number; seq: number
 type PrFacts = Pick<Session, 'taskPrStates' | 'taskPrCiStates'>
 type ReportTask = Pick<TaskNode, 'id' | 'links'> & {
   status?: TaskNode['status']
-  statusChangedAt?: number
   history?: readonly TaskHistoryEvent[] | readonly TimelineHistoryEvent[]
   changedAt?: number
 }
@@ -62,6 +61,9 @@ function taskStatusChangedAt(task: ReportTask): number {
   )
 }
 
+const isNewerReport = (prev: TaskOwnerReport | undefined, at: number, seq: number): boolean =>
+  !prev || (seq !== prev.seq ? seq > prev.seq : at >= prev.at)
+
 export function taskOwnerReports(
   tree: readonly ReportTask[],
   queue: string,
@@ -95,12 +97,12 @@ export function taskOwnerReports(
         at = typeof r.t === 'number' ? r.t * 1000 : Date.parse(r.at)
       if (!kind || !Number.isFinite(at)) continue
       const formattedLine = structured ? (prefix ? text : `${structured} ${text}`) : text
-      if (seq > (latest.get(key)?.seq ?? -1)) latest.set(key, { kind, line: formattedLine, at, seq })
+      if (isNewerReport(latest.get(key), at, seq)) latest.set(key, { kind, line: formattedLine, at, seq })
       if (kind === 'DONE') {
         for (const taskId of idsByOwner.get(key) ?? []) {
           if (!doneTargetsTask(r.task_id, formattedLine, taskId)) continue
           const targetKey = JSON.stringify([key, taskId])
-          if (seq > (latestTargetedDone.get(targetKey)?.seq ?? -1))
+          if (isNewerReport(latestTargetedDone.get(targetKey), at, seq))
             latestTargetedDone.set(targetKey, { kind: 'DONE', line: formattedLine, at, seq, targetsTask: true })
         }
       }
@@ -125,17 +127,7 @@ export function taskOwnerReports(
       const ownerKey = JSON.stringify([task.links.owner.agent, task.links.owner.machine])
       const targeted = latestTargetedDone.get(JSON.stringify([ownerKey, task.id]))
       const queued = latest.get(ownerKey)
-      const queueReport =
-        targeted && (!queued || targeted.seq >= queued.seq)
-          ? targeted
-          : queued
-            ? {
-                ...queued,
-                ...(queued.kind === 'DONE' && doneTargetsTask(undefined, queued.line, task.id)
-                  ? { targetsTask: true }
-                  : {}),
-              }
-            : undefined
+      const queueReport = targeted && isNewerReport(queued, targeted.at, targeted.seq) ? targeted : queued
       const patrol = patrolByOwner.get(ownerKey)
       const patrolDetail = patrol?.detail.trim() ?? ''
       const patrolReport: TaskOwnerReport | undefined =
@@ -145,12 +137,7 @@ export function taskOwnerReports(
         unreachable && unreachable.detail.trim()
           ? { kind: 'PATROL', line: unreachable.detail.trim(), at: unreachable.at, seq: 0 }
           : undefined
-      const chosen =
-        queueReport && patrolReport
-          ? patrolReport.at > queueReport.at
-            ? patrolReport
-            : queueReport
-          : (queueReport ?? patrolReport ?? unreachableReport)
+      const chosen = queueReport ?? patrolReport ?? unreachableReport
       return chosen ? [[task.id, chosen]] : []
     }),
   )

@@ -13,11 +13,11 @@
 
    > ◐ Snapshot root 日本語…    50.00%
      │  In progress
-     ├─ ● 折り返し用の日本語…  100.00%
+     ├─ ● 折り返し用の日本語タイトル…
      │     Completed
      └─ ◐ Snapshot long 表示…    0.00%
         │  In progress
-        └─ ✕ 深い階層の待機…     0.00%
+        └─ ✕ 深い階層の待機中タスク
               Waiting
 
      ▸ 1 completed

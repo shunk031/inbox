@@ -5365,12 +5365,12 @@ function applyFeedFiles(ledger, root, files, now, skippedPaths = []) {
     if (skipped.has(normalizedPath(source))) next = applyFeed(next, emptyMetaFeed, now, source);
   const activeFiles = files.filter((file) => !skipped.has(normalizedPath(file.path)));
   const present = new Set(activeFiles.map((f) => f.path));
+  next = clearRetiredSourceManaged(next, now);
   const sources = new Set(
     [...next.findings, ...next.closedFindings, ...next.items].map((f) => f.feedSource).filter(Boolean)
   );
   for (const source of sources)
-    if (sourceUnder(source, root) && !present.has(source) && !next.findings.some((f) => f.feedSource === source && f.sourceManaged) && !next.items.some((i) => i.feedSource === source && i.sourceManaged))
-      next = applyFeed(next, emptyFeed, now, source);
+    if (sourceUnder(source, root) && !present.has(source)) next = applyFeed(next, emptyFeed, now, source);
   for (const file of activeFiles) if (file.feed) next = applyFeed(next, file.feed, now, file.path);
   const validPaths = new Set(activeFiles.filter((file) => file.feed).map((file) => file.path));
   const carriedWarnings = (next.untrackedWork ?? []).filter(
@@ -5406,65 +5406,16 @@ function applyFeedFiles(ledger, root, files, now, skippedPaths = []) {
       next = closeFinding(next, finding.id, { how: "update", outcome: "done: feed entry expired" }, now);
   return next;
 }
-function applyMetaOpenItems(ledger, feed, now, source) {
-  const tasks = new Map(
-    feed.entries.filter((entry) => entry.kind === "task" && entry.state !== "done").map((entry) => [entry.key, entry])
-  );
-  const work = new Map(
-    feed.entries.filter((entry) => entry.kind !== "task" && entry.state !== "done").map((entry) => [entry.key, entry])
-  );
-  let next = ledger;
-  for (const item of next.items)
-    if (item.sourceManaged && item.feedSource === source && !tasks.has(item.feedKey ?? ""))
-      next = { ...next, items: next.items.filter((i) => i.id !== item.id) };
-  for (const entry of tasks.values()) {
-    const existing = next.items.find((i) => i.sourceManaged && i.feedSource === source && i.feedKey === entry.key);
-    const updated = {
-      ...existing,
-      id: existing?.id ?? `i${next.nextId}`,
-      kind: "task",
-      label: null,
-      ask: entry.title,
-      detail: entry.detail,
-      options: [],
-      rec: null,
-      helps: [],
-      turn: 0,
-      at: entry.at,
-      from: "record",
-      sourceManaged: true,
-      feedKey: entry.key,
-      feedSource: source
-    };
-    if (!existing) next = { ...next, items: [...next.items, updated], nextId: next.nextId + 1 };
-    else if (existing.ask !== updated.ask || existing.detail !== updated.detail || existing.at !== updated.at)
-      next = { ...next, items: next.items.map((i) => i.id === existing.id ? updated : i) };
-  }
-  for (const entry of work.values()) {
-    const current = next.findings.find((f) => f.sourceManaged && f.feedSource === source && f.feedKey === entry.key);
-    const updated = {
-      ...current,
-      id: current?.id ?? `f${next.nextId}`,
-      kind: "progress",
-      title: entry.title,
-      detail: detailOf(entry),
-      path: null,
-      at: entry.at,
-      feedKey: entry.key,
-      feedSource: source,
-      feedOwned: true,
-      sourceManaged: true,
-      ...entry.owner ? { owner: { ...entry.owner } } : {}
-    };
-    if (!entry.owner) delete updated.owner;
-    if (!current) next = { ...next, findings: [...next.findings, updated], nextId: next.nextId + 1 };
-    else if (current.title !== updated.title || current.detail !== updated.detail || current.at !== updated.at || JSON.stringify(current.owner) !== JSON.stringify(updated.owner))
-      next = { ...next, findings: next.findings.map((f) => f.id === current.id ? updated : f) };
-  }
+function clearRetiredSourceManaged(ledger, now, source) {
+  const matches = (entry) => entry.sourceManaged === true && (source === void 0 || entry.feedSource === source);
+  let next = ledger.items.some(matches) ? { ...ledger, items: ledger.items.filter((i) => !matches(i)) } : ledger;
   for (const finding of next.findings)
-    if (finding.sourceManaged && finding.feedSource === source && !work.has(finding.feedKey ?? ""))
+    if (matches(finding))
       next = closeFinding(next, finding.id, { how: "update", outcome: "done: no longer reported" }, now);
   return next;
+}
+function applyMetaOpenItems(ledger, _feed, now, source) {
+  return clearRetiredSourceManaged(ledger, now, source);
 }
 var emptyFeed = { version: 1, source: "", writtenAt: 0, entries: [] };
 var emptyMetaFeed = { version: 1, source: "meta-open-items", writtenAt: 0, entries: [] };
@@ -5573,6 +5524,7 @@ function taskStatusChangedAt(task) {
     return Math.max(at, event.at);
   }, Number.NEGATIVE_INFINITY) ?? Number.NEGATIVE_INFINITY;
 }
+var isNewerReport = (prev, at, seq) => !prev || (seq !== prev.seq ? seq > prev.seq : at >= prev.at);
 function taskOwnerReports(tree, queue, patrolOwners = []) {
   const latest = /* @__PURE__ */ new Map();
   const latestTargetedDone = /* @__PURE__ */ new Map();
@@ -5598,12 +5550,12 @@ function taskOwnerReports(tree, queue, patrolOwners = []) {
       const seq = Number(r.seq) || 0, at = typeof r.t === "number" ? r.t * 1e3 : Date.parse(r.at);
       if (!kind || !Number.isFinite(at)) continue;
       const formattedLine = structured ? prefix ? text2 : `${structured} ${text2}` : text2;
-      if (seq > (latest.get(key)?.seq ?? -1)) latest.set(key, { kind, line: formattedLine, at, seq });
+      if (isNewerReport(latest.get(key), at, seq)) latest.set(key, { kind, line: formattedLine, at, seq });
       if (kind === "DONE") {
         for (const taskId of idsByOwner.get(key) ?? []) {
           if (!doneTargetsTask(r.task_id, formattedLine, taskId)) continue;
           const targetKey = JSON.stringify([key, taskId]);
-          if (seq > (latestTargetedDone.get(targetKey)?.seq ?? -1))
+          if (isNewerReport(latestTargetedDone.get(targetKey), at, seq))
             latestTargetedDone.set(targetKey, { kind: "DONE", line: formattedLine, at, seq, targetsTask: true });
         }
       }
@@ -5627,16 +5579,13 @@ function taskOwnerReports(tree, queue, patrolOwners = []) {
       const ownerKey = JSON.stringify([task.links.owner.agent, task.links.owner.machine]);
       const targeted = latestTargetedDone.get(JSON.stringify([ownerKey, task.id]));
       const queued = latest.get(ownerKey);
-      const queueReport = targeted && (!queued || targeted.seq >= queued.seq) ? targeted : queued ? {
-        ...queued,
-        ...queued.kind === "DONE" && doneTargetsTask(void 0, queued.line, task.id) ? { targetsTask: true } : {}
-      } : void 0;
+      const queueReport = targeted && isNewerReport(queued, targeted.at, targeted.seq) ? targeted : queued;
       const patrol = patrolByOwner.get(ownerKey);
       const patrolDetail = patrol?.detail.trim() ?? "";
       const patrolReport = patrol && patrolDetail ? { kind: "PATROL", line: patrolDetail, at: patrol.at, seq: 0 } : void 0;
       const unreachable = unreachableByMachine.get(task.links.owner.machine);
       const unreachableReport = unreachable && unreachable.detail.trim() ? { kind: "PATROL", line: unreachable.detail.trim(), at: unreachable.at, seq: 0 } : void 0;
-      const chosen = queueReport && patrolReport ? patrolReport.at > queueReport.at ? patrolReport : queueReport : queueReport ?? patrolReport ?? unreachableReport;
+      const chosen = queueReport ?? patrolReport ?? unreachableReport;
       return chosen ? [[task.id, chosen]] : [];
     })
   );

@@ -108,4 +108,30 @@ test('picks up plain root messages, ignores patrol system lines, and only auto-c
 
   const untargetedDone = queue({ seq: 5, t: 15, kind: 'message', from: 'root-a', text: 'DONE small subtask' })
   expect(taskTreeWithReports(tasks, untargetedDone)[0]?.status).toBe('working')
+
+  // Newer patrol snapshot must not shadow an existing queue report or revert derived status.
+  const newerPatrol = [
+    {
+      machine: 'local',
+      agent: 'root-b',
+      state: 'idle' as const,
+      detail: 'Stale patrol summary',
+      at: 99_000,
+      feedSource: '/feeds/herdr-local.json',
+    },
+  ]
+  expect(taskOwnerReports(tasks, events, newerPatrol)['sub-item']?.line).toBe('DONE sub-item: shipped cleanly')
+  expect(taskTreeWithReports(tasks, events, newerPatrol).find(t => t.id === 'sub-item')?.status).toBe('done')
+
+  // Explicit same-status task update supersedes an older BLOCKED report.
+  const blockedQueue = queue({ seq: 6, t: 10, kind: 'message', from: 'root-a', text: 'BLOCKED waiting on input' })
+  const reconfirmed = {
+    ...tasks[0]!,
+    history: [
+      { at: 1_000, source: 'agent' as const, kind: 'created' as const },
+      { at: 20_000, source: 'agent' as const, kind: 'updated' as const },
+    ],
+  }
+  expect(taskTreeWithReports([tasks[0]!], blockedQueue)[0]?.status).toBe('waits-on-other')
+  expect(taskTreeWithReports([reconfirmed], blockedQueue)[0]?.status).toBe('working')
 })

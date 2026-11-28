@@ -354,7 +354,8 @@ export function runMutationProofs(frames) {
   const barLines = timeline.frame.split('\n'),
     heading = barLines.findIndex(line => line.includes('Progress'))
   const headerRow = barLines.findIndex((line, i) => i > heading && barTracks(line).length)
-  const childRow = barLines.findIndex(line => line.includes('折り返し用')),
+  const rootRow = barLines.findIndex(line => line.includes('Snapshot root')),
+    leafRow = barLines.findIndex(line => line.includes('折り返し用')),
     longRow = barLines.findIndex(line => line.includes('Snapshot long'))
   const mutateBar = (row, transform) => {
     const line = barLines[row] ?? '',
@@ -363,12 +364,14 @@ export function runMutationProofs(frames) {
   }
   const barCheck = (f, t, e = timeline.entry) =>
     f && checkTimelineBars(e, f, timeline.paneWidth).find(x => x.includes(t))
+  const leafWithBar = barLines.map((line, i) => (i === leafRow ? `${line}  ──────────  0.00%` : line)).join('\n')
   const barProofs = [
     ['one extra filled cell', mutateBar(headerRow, track => `━${track}`), 'filled cells do not match'],
     ['filled cell after unfilled', mutateBar(headerRow, track => track.replace('━─', '─━')), 'bar fill must precede'],
     ['header track shortened', mutateBar(headerRow, track => track.slice(0, -1)), 'track width'],
-    ['completed child emptied', mutateBar(childRow, track => '─'.repeat(track.length)), 'filled cells do not match'],
-    ['one-cell row bar', mutateBar(childRow, () => '━'), 'track width'],
+    ['parent row emptied', mutateBar(rootRow, track => '─'.repeat(track.length)), 'filled cells do not match'],
+    ['one-cell row bar', mutateBar(rootRow, () => '━'), 'track width'],
+    ['leaf row bar rejected', leafWithBar, 'row bar presence'],
     ['non-first row bar removed', mutateBar(longRow, () => ''), 'row bar presence'],
     ['track merged with a connector', mutateBar(longRow, () => '└──'), 'track width'],
     ['fold-done row percent removed', noPercent, 'row cannot be classified', folded.entry],

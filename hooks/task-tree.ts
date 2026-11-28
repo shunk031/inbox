@@ -241,7 +241,7 @@ export function updateTask(
   if (changes.weight !== undefined && !hasValidWeight(changes.weight)) return failed('invalid-weight')
   const linkProblem = changes.links ? linksProblem(changes.links) : null
   if (linkProblem) return failed(linkProblem)
-  const statusChanged = changes.status !== undefined && changes.status !== task.status
+  const statusChanged = changes.status !== undefined
   const event: TaskHistoryEvent = {
     at,
     source,

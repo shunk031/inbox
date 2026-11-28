@@ -144,6 +144,19 @@ export function withPersonLine<S extends Session>(s: S, line: string): S {
   return { ...s, turn: { ...s.turn, person: s.turn.person === null ? line : `${s.turn.person}\n\n${line}` } }
 }
 
+export const withHandoffTree = <S extends Session>(s: S, taskTree: S['taskTree']): S =>
+  s.taskTree.length === 0 ? { ...s, taskTree } : s
+
+export const needsSessionCatchUp = (
+  isEmpty: boolean,
+  presence: Session['presence'],
+  isUnread: boolean,
+  turns: number | null,
+): boolean =>
+  presence.ledgerState !== 'current' ||
+  presence.turnsStarted > presence.turnsApplied ||
+  (!isUnread && isEmpty && (turns ?? 0) > 0)
+
 export const withDialog = (dialogs: Dialog[], dialog: Dialog): Dialog[] => [
   ...dialogs.filter(x => x.key !== dialog.key),
   dialog,

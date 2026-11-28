@@ -263,6 +263,7 @@ import {
   latestHiddenNote,
   MAX_TRIES,
   type ModSession,
+  needsSessionCatchUp,
   NO_SESSION,
   type Owner,
   PR_POLL_MS,
@@ -271,6 +272,7 @@ import {
   type SavedRecord,
   updating,
   withDialog,
+  withHandoffTree,
   withLoadedToolFields,
   withPersonLine,
   withoutDialog,
@@ -2276,18 +2278,14 @@ async function applyConversation(
     )) === id
   if (!isLoading()) return
   if (saved !== null) await bringBack($, parent ?? saved.session, isLoading, parent !== undefined)
-  if (isLoading())
+  if (isLoading() && isFresh && saved !== null && !saved.session && !parent)
     await taskProjection?.applyHandoff(
       id,
-      () => read($, SESSION),
-      t => replaceDrawn($, s => (isLoading() && !s.taskTree.length ? { ...s, taskTree: t } : s)),
+      async () => (await read($, SESSION)).taskTree.length > 0,
+      t => commit($, currentOwner(), s => withHandoffTree(s, t)),
     )
   const { ledger, presence } = await read($, SESSION)
-  const isEmpty = isBlankLedger(ledger)
-  const needsCatchUp =
-    presence.ledgerState !== 'current' ||
-    presence.turnsStarted > presence.turnsApplied ||
-    (!isUnread && isEmpty && (turns ?? 0) > 0)
+  const needsCatchUp = needsSessionCatchUp(isBlankLedger(ledger), presence, isUnread, turns)
   if (!isLoading()) return
   if (needsCatchUp) await catchUpNow($)
   void publishStatus($)
