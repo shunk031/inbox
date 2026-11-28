@@ -266,6 +266,36 @@ test('Stop without candidates allows the reply and runs only one ledger update',
   expect(prompts).toHaveLength(1)
 })
 
+test('Stop with a sender returns without the nine-second hold and runs one ledger update', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const prompts: string[] = []
+  world($, on, prompts, {
+    INBOX_RECORDED_ITEMS_ONLY: '1',
+    HERDR_PANE_ID: 'p1',
+    INBOX_HERDR_PROMPT_COMMAND: '/configured/guarded-sender',
+  })
+  w.ledgerReply =
+    'NEW: decide | - | Which release target should we use? | Canary / All users | Canary | - | Should we target canary or everyone?'
+  await $.session.start({ cwd: '/tmp/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'Prepare the release', turnId: 'sender-unrecorded-stop' })
+
+  const before = await clock.now()
+  const allowed = await $.classic.Stop({ last_assistant_message: 'Should we target canary or everyone?' } as never)
+  expect(allowed).not.toHaveProperty('block')
+  expect(await clock.now()).toBe(before)
+  await $.turn.complete({
+    answer: 'Should we target canary or everyone?',
+    durationMs: 5,
+    isAborted: false,
+    turnId: 'sender-unrecorded-stop',
+    reason: 'answer',
+  })
+  await clock.settle()
+
+  expect(prompts).toHaveLength(1)
+  expect(w.ran.some(argv => argv[0] === '/configured/guarded-sender' && argv[1] === 'p1')).toBe(true)
+})
+
 test('a delayed Resume refusal belongs only to the stop and conversation that sent it', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   world($, on, [])

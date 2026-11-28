@@ -56,22 +56,29 @@ export function TimelineTab({ view }: { view: TabView }) {
                   {row.task.title}
                 </button>
               </div>
-              <div class="timeline-row-progress" aria-label={`${row.percent} complete`}>
-                <span class="timeline-row-bar">
-                  {(row.progressBar.length
-                    ? row.progressBar
-                    : [{ tone: 'muted' as const, mark: '─', count: 10, state: 'queued' as const }]
-                  ).map((part, index) => (
-                    <span class={`tone-${part.tone}`} key={`${row.task.id}-bar-${index}`}>
-                      {part.mark.repeat(part.count)}
-                    </span>
-                  ))}
-                </span>
-                <span class={`timeline-percent tone-${row.tone}`}>{row.percent}</span>
-              </div>
+              {row.hasChildren ? (
+                <div class="timeline-row-progress" aria-label={`${row.percent} complete`}>
+                  <span class="timeline-row-bar">
+                    {(row.progressBar.length
+                      ? row.progressBar
+                      : [{ tone: 'muted' as const, mark: '─', count: 10, state: 'queued' as const }]
+                    ).map((part, index) => (
+                      <span class={`tone-${part.tone}`} key={`${row.task.id}-bar-${index}`}>
+                        {part.mark.repeat(part.count)}
+                      </span>
+                    ))}
+                  </span>
+                  <span class={`timeline-percent tone-${row.tone}`}>{row.percent}</span>
+                </div>
+              ) : null}
             </div>
             <div class="timeline-status-line">
               <span class={`timeline-chip tone-${row.tone}`}>{row.statusLabel}</span>
+              {row.ownerLabel ? (
+                <span class={`timeline-owner ${row.status === 'stalled' ? 'tone-error' : 'muted'}`}>
+                  {row.ownerLabel}
+                </span>
+              ) : null}
               {branchAction && !isClosing ? (
                 <button type="button" class="key quiet" onClick={() => toggleTimelineFold(view, branchAction.id)}>
                   {hidden.has(branchAction.id) ? '▸' : '▾'}

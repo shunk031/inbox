@@ -1,4 +1,4 @@
-import { createTaskProjection, writeProjectionAtomically } from './task-projection'
+import { createTaskProjection, taskTreeFromExport, writeProjectionAtomically } from './task-projection'
 import { modTaskTreeExport } from './mod-task-tree-export'
 import type { ProjectionFiles } from './task-projection'
 import type { Run } from './gh'
@@ -10,12 +10,16 @@ type ModProjectionFs = {
   read(path: string): Promise<string>
   write(path: string, text: string): Promise<void>
   home(): Promise<string | undefined>
+  handoff(): Promise<string | undefined>
+  projection(): Promise<string | undefined>
   now(): Promise<number>
   log(text: string): void
 }
 
 /** Claude Code's engine has no rename or exclusive-create operation, so use its process runner for both. */
-export function modTaskProjection(fs: ModProjectionFs, run: Run, nonce: () => string, path: string | null) {
+export async function modTaskProjection(fs: ModProjectionFs, run: Run) {
+  const path = (await fs.projection()) ?? null
+  const nonce = () => `${Date.now()}-${Math.random()}`
   const parent = (path: string) => {
     return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) || '/' : '.'
   }
@@ -51,13 +55,28 @@ export function modTaskProjection(fs: ModProjectionFs, run: Run, nonce: () => st
     nonce,
     log: fs.log,
   })
+  const applyHandoff = async (
+    sessionId: string,
+    hasTasks: () => Promise<boolean>,
+    writeTree: (tree: NonNullable<ReturnType<typeof taskTreeFromExport>>) => Promise<unknown>,
+  ) => {
+    const trimmed = (await fs.handoff())?.trim()
+    if (!trimmed || (await hasTasks())) return
+    try {
+      if (!(await fs.exists(trimmed))) return
+      const [text, now] = await Promise.all([fs.read(trimmed), fs.now()])
+      const handoff = taskTreeFromExport(text, sessionId, now)
+      if (handoff) await writeTree(handoff)
+    } catch {}
+  }
   return {
     enabled: path !== null,
     ...createTaskProjection(files, path),
     exportTree,
     exportSnapshot: (sessionId: string, session: Parameters<typeof exportTree>[2]) =>
       exportTree(sessionId, session, session),
+    applyHandoff,
   }
 }
 
-export type ModTaskProjection = ReturnType<typeof modTaskProjection>
+export type ModTaskProjection = Awaited<ReturnType<typeof modTaskProjection>>

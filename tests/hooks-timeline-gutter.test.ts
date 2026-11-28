@@ -13,7 +13,7 @@ test('terminal Timeline aligns status chips with title columns', async ($, on) =
     kind: 'message',
     from: 'worker-1',
     machine: 'local',
-    text: 'DONE worker-1: task completed',
+    text: 'DONE stalled-task: task completed',
   })
   const prUrl = 'https://github.com/example/project/pull/13'
   await $.session.start({ cwd: '/tmp/project', surface: 'terminal', isInteractive: true })
@@ -141,7 +141,7 @@ test('terminal Timeline aligns status chips with title columns', async ($, on) =
   await clock.settle()
   const detail = (await pane.findAll({ type: 'Text' })).map(line => line.text)
   expect(detail).toContain('Latest report')
-  expect(detail).toContain('DONE worker-1: task completed · now')
+  expect(detail).toContain('DONE stalled-task: task completed · now')
   expect(rows.some(line => line.includes('PR state unavailable · CI unavailable'))).toBe(true)
   await pane.press({ key: 'timeline-back' })
   await clock.settle()
@@ -165,6 +165,14 @@ for (const bodyColumns of [70, 71] as const) {
       task_id: 'cjk-boundary',
       title: longTitle,
       status: 'working',
+    })
+    await $.tool.call({
+      tool: 'mcp__inbox__tasks',
+      operation: 'add',
+      task_id: 'cjk-boundary-child',
+      parent_id: 'cjk-boundary',
+      title: '子タスク',
+      status: 'queued',
     })
     const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns } })
     await pane.press({ key: 'tab-key-timeline' })

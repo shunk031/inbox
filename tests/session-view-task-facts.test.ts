@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { applyFeed } from '../hooks/feed'
+import { applyFeed, applyFeedFiles } from '../hooks/feed'
 import type { Feed } from '../hooks/feed'
 import { EMPTY } from '../hooks/ledger'
 import { sessionView } from '../hooks/session-view'
@@ -24,37 +24,79 @@ const task: TaskNode = {
   links: { owner },
 }
 
-test('a working task and its owned feed Progress row derive the same stalled marker', () => {
-  const feed: Feed = {
+test('a blocked owner stalls a working task while idle keeps it in progress with a live owner label', () => {
+  const since = NOW - 20 * 60_000
+  const blocked = sessionView(
+    {
+      ...emptySession(),
+      taskTree: [task],
+      taskOwnerFacts: { [taskOwnerKey(owner)]: { state: 'blocked', since } },
+    },
+    NOW,
+    30_000,
+  )
+  expect(blocked.taskStalledSince).toEqual({ 'task-1': since })
+  expect(blocked.taskProgressSegments).toMatchObject({ total: 2, stalled: 2, working: 0 })
+  expect(blocked.statusPage.progressSegments).toMatchObject({ total: 2, stalled: 2, working: 0 })
+  expect(blocked.timeline.rows[0]?.ownerLabel).toBe('worker-1 · blocked')
+
+  const idle = sessionView(
+    {
+      ...emptySession(),
+      taskTree: [task],
+      taskOwnerFacts: { [taskOwnerKey(owner)]: { state: 'idle', since } },
+    },
+    NOW,
+    30_000,
+  )
+  expect(idle.taskStalledSince).toEqual({})
+  expect(idle.timeline.rows[0]?.ownerLabel).toBe('worker-1 · idle')
+  expect(idle.timeline.progressCard.statusLabel).toBe('In progress')
+})
+
+test('a four-segment remote root patrol feed populates owner state and marks unreachable machines stalled', () => {
+  const patrol: Feed = {
     version: 1,
-    source: 'meta-open-items',
+    source: 'herdr-meta-patrol',
     writtenAt: NOW,
     entries: [
       {
-        key: 'work/task-1',
-        kind: 'work',
-        state: 'working',
-        title: 'Build the feature',
-        detail: 'Implementation continues.',
-        at: NOW,
-        owner,
+        key: 'herdr/builder/root/korch',
+        state: 'done',
+        title: 'korch: done',
+        detail: 'Waiting on review',
+        at: NOW - 60_000,
       },
     ],
   }
-  const ledger = applyFeed(EMPTY, feed, NOW, '/feed/open-items.json')
-  const since = NOW - 20 * 60_000
-  const session = {
-    ...emptySession(),
-    ledger,
-    taskTree: [task],
-    taskOwnerFacts: { [taskOwnerKey(owner)]: { state: 'idle' as const, since } },
-  }
-  const view = sessionView(session, NOW, 30_000)
+  const ledger = applyFeedFiles(EMPTY, '/feed', [{ path: '/feed/herdr-builder.json', feed: patrol }], NOW)
+  const remoteTask = { ...task, links: { owner: { machine: 'builder', agent: 'korch' } } }
+  const settled = sessionView({ ...emptySession(), ledger, taskTree: [remoteTask] }, NOW, 30_000)
+  expect(settled.taskStalledSince).toEqual({})
+  expect(settled.timeline.rows[0]?.ownerLabel).toBe('korch@builder · done')
 
-  expect(view.taskStalledSince).toEqual({ 'task-1': since })
-  expect(view.feedStalledSince).toEqual({ f1: since })
-  expect(view.taskProgressSegments).toMatchObject({ total: 2, stalled: 2, working: 0 })
-  expect(view.statusPage.progressSegments).toMatchObject({ total: 2, stalled: 2, working: 0 })
+  const unreachableFeed: Feed = {
+    ...patrol,
+    entries: [
+      ...patrol.entries,
+      {
+        key: 'herdr/builder/_machine',
+        state: 'blocked',
+        title: 'builder: unreachable',
+        detail: 'unreachable since 01:22',
+        at: NOW - 10_000,
+      },
+    ],
+  }
+  const unreachableLedger = applyFeedFiles(
+    EMPTY,
+    '/feed',
+    [{ path: '/feed/herdr-builder.json', feed: unreachableFeed }],
+    NOW,
+  )
+  const unreachable = sessionView({ ...emptySession(), ledger: unreachableLedger, taskTree: [remoteTask] }, NOW, 30_000)
+  expect(unreachable.taskStalledSince).toEqual({ 'task-1': NOW - 10_000 })
+  expect(unreachable.timeline.rows[0]?.ownerLabel).toBe('korch@builder · unreachable')
 })
 
 test('a remote Progress row without explicit owner state and time stays unmarked', () => {

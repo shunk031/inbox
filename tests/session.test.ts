@@ -7,8 +7,8 @@ import { sessionView } from '../hooks/session-view'
 import { askOverConversation, reconcileUpdateStatus, runUpdates } from '../hooks/session-host'
 import { cutOffUpdate } from '../hooks/mod-sessions'
 import type { CallKind, CatchUpReply, UpdateHost } from '../hooks/session-host'
-import { AUTO_INBOX_PROMPT_MARK } from '../hooks/inbox-text'
-import { CLAUDE_CODE } from '../hooks/model-text'
+import { AUTO_INBOX_PROMPT_MARK, isAutoInboxPrompt } from '../hooks/inbox-text'
+import { CLAUDE_CODE, guidanceText } from '../hooks/model-text'
 import { STATUS_SYSTEM } from '../hooks/status-prompt'
 import type { StatusCall } from '../hooks/status-records'
 import { footerStatus } from '../hooks/view'
@@ -56,8 +56,23 @@ type Sender = NonNullable<UpdateHost<Session>['sendUnrecordedPrompt']>
 const runWithSender = (host: UpdateHost<Session>, send: Sender, options: Partial<UpdateHost<Session>> = {}) =>
   runUpdates({ ...host, ...options, recordedItemsOnly: true, background: () => {}, sendUnrecordedPrompt: send })
 
-test('an automated prompt waits for the next person-started catch-up', async () => {
-  const { host } = fakeHost(async () => 'NEW: decide | - | Which cache? | Redis / memory | Redis | - | Redis.')
+const UNRECORDED_REPLY = 'NEW: decide | - | Which cache? | Redis / memory | Redis | - | Redis.'
+
+test('the auto prompt mark matches exactly at the start and its guidance is explicit', () => {
+  expect([
+    isAutoInboxPrompt(AUTO_INBOX_PROMPT_MARK),
+    isAutoInboxPrompt(`${AUTO_INBOX_PROMPT_MARK} more`),
+    isAutoInboxPrompt(` ${AUTO_INBOX_PROMPT_MARK}`),
+    isAutoInboxPrompt(`Person: ${AUTO_INBOX_PROMPT_MARK}`),
+    isAutoInboxPrompt(AUTO_INBOX_PROMPT_MARK.slice(0, -1)),
+  ]).toEqual([true, true, false, false, false])
+  expect(guidanceText(CLAUDE_CODE)).toContain(
+    `A prompt that starts exactly with ${AUTO_INBOX_PROMPT_MARK} is an automated Inbox reminder, not the person's answer or approval.`,
+  )
+})
+
+test('a normal update skips an automated pending exchange, and catch-up waits for a later person turn', async () => {
+  const { host } = fakeHost(async () => UNRECORDED_REPLY)
   await host.update(s => {
     const next = finishTurn(s, 'Redis.')
     next.pending = next.pending.map(entry => ({ ...entry, ex: { ...entry.ex, person: AUTO_INBOX_PROMPT_MARK } }))
@@ -74,6 +89,33 @@ test('an automated prompt waits for the next person-started catch-up', async () 
   expect(sent).toHaveLength(1)
   expect(sent[0]?.startsWith(`${AUTO_INBOX_PROMPT_MARK}\n`)).toBe(true)
   expect(sent[0]).toContain('Which cache?')
+})
+
+test('a failed sender leaves unrecorded candidates pending', async () => {
+  const { host } = fakeHost(async () => UNRECORDED_REPLY)
+  await host.update(s => finishTurn(s, 'Redis.'))
+  let sent = ''
+  await runWithSender(host, async (_s, text) => ((sent = text), false))
+  expect(sent).toContain('Which cache?')
+  expect((await host.read()).ledger.unrecordedDecisions.map(candidate => candidate.ask)).toEqual(['Which cache?'])
+})
+
+test('a successful sender clears only the candidates it sent', async () => {
+  const { host } = fakeHost(async () => UNRECORDED_REPLY)
+  await host.update(s => finishTurn(s, 'Redis.'))
+  const later = { kind: 'question' as const, ask: 'Which next step?', quote: 'After this.' }
+  let sent = ''
+  await runWithSender(host, async (_s, text) => {
+    sent = text
+    await host.update(s => ({
+      ...s,
+      ledger: { ...s.ledger, unrecordedDecisions: [...s.ledger.unrecordedDecisions, later] },
+    }))
+    return true
+  })
+  expect(sent).toContain('Which cache?')
+  expect(sent).not.toContain('Which next step?')
+  expect((await host.read()).ledger.unrecordedDecisions).toEqual([later])
 })
 
 test('a failed update catches up over the whole conversation instead of retrying its exchange', async () => {

@@ -40,6 +40,7 @@ export function timelinePageOf(view: TabView) {
     { taskPrStates: view.taskPrStates ?? {}, taskPrCiStates: view.taskPrCiStates ?? {} },
     view.at,
     true,
+    view.patrolOwners ?? [],
   )
 }
 

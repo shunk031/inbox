@@ -247,7 +247,7 @@ test('the Codex tab draws the Status page from a next build’s view, and new ro
     assert.equal(shownTab(), 'Timeline2')
     assert.equal(root.querySelectorAll('.timeline-progress-card').length, 1)
     assert.match(root.querySelector('.timeline-progress-card')?.textContent ?? '', /Progress.*In progress/s)
-    assert.equal(root.querySelectorAll('.timeline-row-bar').length, 3)
+    assert.equal(root.querySelectorAll('.timeline-row-bar').length, 1)
     assert.equal(root.querySelectorAll('.timeline-chip').length, 4)
     assert.equal(root.querySelector('.timeline-task-line .timeline-title')?.textContent, 'omp panel')
     assert.equal([...root.querySelectorAll('.timeline-task-line .timeline-title')][1]?.textContent, 'Label')

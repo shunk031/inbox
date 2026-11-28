@@ -1,5 +1,5 @@
 // Built by herdr/build.ts with Bun 1.4.4 from herdr/src and hooks/. Do not edit.
-// Built at 2026-11-25T09:56:52.946Z. 228224 characters follow.
+// Built at 2026-11-28T12:57:30.102Z. 229505 characters follow.
 
 // src/main.ts
 import { View, div as div5 } from "gpui-kit";
@@ -701,6 +701,7 @@ var EMPTY = {
   findings: [],
   closedFindings: [],
   untrackedWork: [],
+  patrolOwners: [],
   prs: [],
   prOrder: null,
   nextId: 1,
@@ -860,74 +861,49 @@ function taskTreeFromStatus(status) {
   if (!status)
     return [];
   const goalId = status.goal && !status.goal.isAwaitingMilestones ? `goal-${status.goal.setAt}` : undefined;
-  const milestones = status.milestones.map((milestone) => {
-    const node = {
-      id: milestone.id,
-      parentId: null,
-      status: milestone.status,
-      weight: 1,
-      title: milestone.name,
-      detail: milestone.text,
-      notes: notesOf(milestone.was ? [milestone.was] : []),
-      createdAt: milestone.changedAt,
-      updatedAt: milestone.closedAt ?? milestone.changedAt,
-      history: [
-        { at: milestone.changedAt, source: "status", kind: "imported" },
-        { at: milestone.changedAt, source: "status", kind: "detail" }
-      ],
-      ...goalId ? { goalId } : {}
-    };
-    if (milestone.closedAt !== null) {
-      node.history = [
-        ...node.history,
-        {
-          at: milestone.closedAt,
-          source: "status",
-          kind: milestone.status === "done" ? "completed" : "updated",
-          detail: milestone.status
-        }
-      ];
-    }
-    return node;
-  });
+  const closed = (at, s) => at === null ? [] : [{ at, source: "status", kind: s === "done" ? "completed" : "updated", detail: s }];
+  const milestones = status.milestones.map((item) => ({
+    id: item.id,
+    parentId: null,
+    status: item.status,
+    weight: 1,
+    title: item.name,
+    detail: item.text,
+    notes: notesOf(item.was ? [item.was] : []),
+    createdAt: item.changedAt,
+    updatedAt: item.closedAt ?? item.changedAt,
+    history: [
+      { at: item.changedAt, source: "status", kind: "imported" },
+      { at: item.changedAt, source: "status", kind: "detail" },
+      ...closed(item.closedAt, item.status)
+    ],
+    ...goalId ? { goalId } : {}
+  }));
   const milestoneIds = new Set(milestones.map((node) => node.id));
   const subjectIds = new Set(status.subjects.map((subject) => subject.id));
   const subjects = status.subjects.map((subject) => {
     const served = status.serves[subject.id];
     const milestoneId = typeof served === "string" && served !== "none" && milestoneIds.has(served) ? served : null;
     const mergedIntoId = subject.into && subjectIds.has(subject.into) ? subject.into : undefined;
-    const parentId = milestoneId;
-    const notes = notesOf([subject.was, subject.merged].filter((note) => note !== null));
-    const node = {
+    return {
       id: subject.id,
-      parentId,
+      parentId: milestoneId,
       status: subject.status,
       weight: 1,
       title: subject.name,
       detail: subject.text,
-      notes,
+      notes: notesOf([subject.was, subject.merged].filter((note) => note !== null)),
       createdAt: subject.createdAt,
       updatedAt: subject.closedAt ?? subject.changedAt,
       history: [
         { at: subject.createdAt, source: "status", kind: "created" },
         { at: subject.changedAt, source: "status", kind: "imported" },
-        { at: subject.changedAt, source: "status", kind: "detail" }
+        { at: subject.changedAt, source: "status", kind: "detail" },
+        ...closed(subject.closedAt, subject.status)
       ],
       ...goalId && milestoneId ? { goalId } : {},
       ...mergedIntoId ? { mergedIntoId } : {}
     };
-    if (subject.closedAt !== null) {
-      node.history = [
-        ...node.history,
-        {
-          at: subject.closedAt,
-          source: "status",
-          kind: subject.status === "done" ? "completed" : "updated",
-          detail: subject.status
-        }
-      ];
-    }
-    return node;
   });
   return [...milestones, ...subjects];
 }
@@ -2802,7 +2778,7 @@ function upgradeSession(saved) {
 function sessionFields(saved, views) {
   const base = emptySession();
   const ledger = saved.ledger ? { ...base.ledger, ...upgradeLedger({ ...saved.ledger, items: saved.ledger.items ?? [] }) } : base.ledger;
-  const taskOwnerFacts = Object.fromEntries(Object.entries(saved.taskOwnerFacts ?? {}).filter((entry) => entry[0].length <= 256 && !!entry[1] && typeof entry[1] === "object" && ["working", "idle", "blocked", "done"].includes(entry[1].state) && Number.isFinite(entry[1].since) && entry[1].since >= 0).slice(-200));
+  const taskOwnerFacts = Object.fromEntries(Object.entries(saved.taskOwnerFacts ?? {}).filter((entry) => entry[0].length <= 256 && !!entry[1] && typeof entry[1] === "object" && ["working", "idle", "blocked", "done", "unreachable"].includes(entry[1].state) && Number.isFinite(entry[1].since) && entry[1].since >= 0).slice(-200));
   const taskTree = Array.isArray(saved.taskTree) ? saved.taskTree : taskTreeFromStatus(ledger.overview);
   return {
     ledger,
@@ -3560,12 +3536,22 @@ function perTurnStatus(isUpdating, recovery) {
 function taskOwnerKey(owner) {
   return JSON.stringify([owner.machine, owner.agent]);
 }
+function taskOwnerLabel(owner, facts) {
+  if (!owner)
+    return;
+  const who = owner.machine === "local" ? owner.agent : `${owner.agent}@${owner.machine}`;
+  const state = facts[taskOwnerKey(owner)]?.state;
+  return state ? `${who} · ${state}` : who;
+}
+function isOwnerStalled(state) {
+  return state === "blocked" || state === "unreachable";
+}
 function applyTaskOwnerFacts(tree, facts) {
   const stalledSince = {};
   for (const task of tree) {
     const owner = task.links?.owner;
     const fact = owner ? facts[taskOwnerKey(owner)] : undefined;
-    if (task.status !== "working" || !owner || !fact || fact.state === "working")
+    if (task.status !== "working" || !owner || !fact || !isOwnerStalled(fact.state))
       continue;
     stalledSince[task.id] = fact.since;
   }
@@ -3697,7 +3683,7 @@ function progressStatus(segments) {
     return "done";
   return "queued";
 }
-function timelineData(tree, segments, stalledSince, warnings, now, taskStatusMismatches = []) {
+function timelineData(tree, segments, stalledSince, warnings, now, taskStatusMismatches = [], ownerFacts = {}) {
   const children = new Map;
   for (const task of tree)
     children.set(task.parentId, [...children.get(task.parentId) ?? [], task]);
@@ -3710,6 +3696,7 @@ function timelineData(tree, segments, stalledSince, warnings, now, taskStatusMis
   const visit = (siblings, depth, guides) => {
     siblings.forEach((task, index) => {
       const childrenOfTask = children.get(task.id) ?? [];
+      const hasChildren = childrenOfTask.length > 0;
       const hasLaterSibling = index < siblings.length - 1;
       const connector = depth === 0 ? "" : hasLaterSibling ? "├─ " : "└─ ";
       const status = taskStatus(task, stalled);
@@ -3717,20 +3704,22 @@ function timelineData(tree, segments, stalledSince, warnings, now, taskStatusMis
       const taskSegments = weightedTaskProgressSegments(tree, stalled, task.id);
       const progress = percent(taskSegments.total > 0 ? taskSegments.done / taskSegments.total : 0);
       const completedUnits = completedLeaves(tree, task.id);
+      const ownerLabel = taskOwnerLabel(task.links?.owner, ownerFacts);
       rows.push({
         task: timelineTask(task, now),
         depth,
         guides,
         prefix: `${guides.join("")}${connector}`,
         hasLaterSibling,
-        hasChildren: childrenOfTask.length > 0,
+        hasChildren,
         progress: progress.value,
         percent: progress.label,
-        progressBar: timelineBar(taskSegments, 10),
+        progressBar: hasChildren ? timelineBar(taskSegments, 10) : [],
         progressSegments: taskSegments,
         completedUnits,
         status,
         statusLabel: presentation.label,
+        ...ownerLabel ? { ownerLabel } : {},
         tone: presentation.tone,
         mark: presentation.mark,
         alternate: rows.length % 2 === 1,
@@ -3806,19 +3795,45 @@ function sessionView(s, now, settleWindowMs, holds = NO_HOLDS, notes = {}, timel
     lastTypedMessageAt: s.presence.lastTypedMessageAt
   });
   const ownerFacts = {};
+  const unreachableMachines = new Map;
+  for (const snapshot of l.patrolOwners ?? []) {
+    if (snapshot.agent === "_machine" && snapshot.state === "blocked") {
+      const prior = unreachableMachines.get(snapshot.machine);
+      if (prior === undefined || snapshot.at > prior)
+        unreachableMachines.set(snapshot.machine, snapshot.at);
+      continue;
+    }
+    const key = taskOwnerKey({ machine: snapshot.machine, agent: snapshot.agent });
+    if (!ownerFacts[key] || ownerFacts[key].since < snapshot.at)
+      ownerFacts[key] = { state: snapshot.state, since: snapshot.at };
+  }
   for (const finding of l.findings) {
     if (!finding.owner || !finding.ownerFact)
       continue;
+    if (finding.owner.agent === "_machine" && finding.ownerFact.state === "blocked") {
+      const prior = unreachableMachines.get(finding.owner.machine);
+      if (prior === undefined || finding.ownerFact.since > prior)
+        unreachableMachines.set(finding.owner.machine, finding.ownerFact.since);
+      continue;
+    }
     const key = taskOwnerKey(finding.owner);
     if (!ownerFacts[key] || ownerFacts[key].since < finding.ownerFact.since)
       ownerFacts[key] = finding.ownerFact;
   }
   Object.assign(ownerFacts, s.taskOwnerFacts);
+  for (const task of [...s.taskTree, ...timelineTaskTree]) {
+    const owner = task.links?.owner;
+    if (!owner)
+      continue;
+    const unreachableAt = unreachableMachines.get(owner.machine);
+    if (unreachableAt !== undefined)
+      ownerFacts[taskOwnerKey(owner)] = { state: "unreachable", since: unreachableAt };
+  }
   const taskOwnerView = applyTaskOwnerFacts(s.taskTree, ownerFacts);
   const timelineOwnerView = timelineTaskTree === s.taskTree ? taskOwnerView : applyTaskOwnerFacts(timelineTaskTree, ownerFacts);
   const feedStalledSince = Object.fromEntries(l.findings.flatMap((finding) => {
     const fact = finding.owner ? ownerFacts[taskOwnerKey(finding.owner)] : undefined;
-    return finding.kind === "progress" && fact && fact.state !== "working" ? [[finding.id, fact.since]] : [];
+    return finding.kind === "progress" && fact && isOwnerStalled(fact.state) ? [[finding.id, fact.since]] : [];
   }));
   return {
     ...inbox,
@@ -3826,7 +3841,7 @@ function sessionView(s, now, settleWindowMs, holds = NO_HOLDS, notes = {}, timel
     turns: { turnsStarted: s.presence.turnsStarted, turnsApplied: s.presence.turnsApplied },
     prs: prTabOf(s, lastActions, now, holds, settleWindowMs),
     statusPage: statusPage(s, now, new Set(Object.keys(taskOwnerView.stalledSince))),
-    timeline: timelineData(timelineTaskTree, timelineOwnerView.segments, timelineOwnerView.stalledSince, s.taskFactWarnings, now, s.taskStatusMismatches),
+    timeline: timelineData(timelineTaskTree, timelineOwnerView.segments, timelineOwnerView.stalledSince, s.taskFactWarnings, now, s.taskStatusMismatches, ownerFacts),
     taskProgressSegments: taskOwnerView.segments,
     taskStalledSince: taskOwnerView.stalledSince,
     feedStalledSince,

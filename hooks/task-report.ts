@@ -1,17 +1,21 @@
-import type { Session, TaskHistoryEvent, TaskNode, TaskTree } from '../types'
+import type { PatrolOwnerSnapshot, Session, TaskHistoryEvent, TaskNode, TaskTree } from '../types'
 import type { TimelineHistoryEvent, TimelinePage } from './timeline-page'
 import { shortAgo } from './rows'
 
-type Kind = 'STATUS' | 'DONE' | 'BLOCKED'
-type TaskOwnerReport = { kind: Kind; line: string; at: number; seq: number }
+type StructuredKind = 'STATUS' | 'DONE' | 'BLOCKED'
+type ReportKind = StructuredKind | 'MESSAGE' | 'PATROL'
+type TaskOwnerReport = { kind: ReportKind; line: string; at: number; seq: number; targetsTask?: boolean }
 type PrFacts = Pick<Session, 'taskPrStates' | 'taskPrCiStates'>
 type ReportTask = Pick<TaskNode, 'id' | 'links'> & {
+  status?: TaskNode['status']
   history?: readonly TaskHistoryEvent[] | readonly TimelineHistoryEvent[]
   changedAt?: number
 }
 type TaskReportEnvironment = { HOME?: string; HERDR_META_PATROL_STATE_DIR?: string }
 type TaskTextRow = { status: TaskNode['status']; report: string }
 export type TaskTextFacts = { taskRows?: Record<string, TaskTextRow> }
+
+const PATROL_SYSTEM_KINDS = new Set(['findings', 'digest', 'due', 'vpn', 'outage-gap', 'reminder'])
 
 /** Reads the owner's queue through the current host's filesystem adapter. */
 export async function readTaskReportQueue(
@@ -32,32 +36,121 @@ export async function readTaskReportQueueFromHost(
   return readTaskReportQueue({ HOME, HERDR_META_PATROL_STATE_DIR }, read)
 }
 
-export function taskOwnerReports(tree: readonly ReportTask[], queue: string): Record<string, TaskOwnerReport> {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function doneTargetsTask(rawTaskId: unknown, text: string, taskId: string): boolean {
+  if (typeof rawTaskId === 'string' && rawTaskId.trim() === taskId) return true
+  const escaped = escapeRegExp(taskId)
+  return (
+    new RegExp(`^DONE\\s+(?:\\[${escaped}\\]|${escaped})(?:$|[\\s:：—–)])`, 'i').test(text) ||
+    new RegExp(`(?:^|\\s)task_id=${escaped}(?:$|[\\s,;)])`, 'i').test(text)
+  )
+}
+
+function taskStatusChangedAt(task: ReportTask): number {
+  if (typeof task.changedAt === 'number' && Number.isFinite(task.changedAt)) return task.changedAt
+  return (
+    task.history?.reduce((at, event) => {
+      if (!('at' in event)) return at
+      if (event.kind === 'detail' || event.kind === 'note' || event.kind === 'moved') return at
+      if (event.kind === 'updated' && (event.detail === 'links updated' || event.detail === 'fields updated')) return at
+      return Math.max(at, event.at)
+    }, Number.NEGATIVE_INFINITY) ?? Number.NEGATIVE_INFINITY
+  )
+}
+
+const isNewerReport = (prev: TaskOwnerReport | undefined, at: number, seq: number): boolean =>
+  !prev || (at !== prev.at ? at > prev.at : seq >= prev.seq)
+
+export function taskOwnerReports(
+  tree: readonly ReportTask[],
+  queue: string,
+  patrolOwners: readonly PatrolOwnerSnapshot[] = [],
+): Record<string, TaskOwnerReport> {
   const latest = new Map<string, TaskOwnerReport>()
+  const latestTargetedDone = new Map<string, TaskOwnerReport>()
+  const idsByOwner = new Map<string, string[]>()
+  for (const task of tree) {
+    if (!task.links?.owner) continue
+    const key = JSON.stringify([task.links.owner.agent, task.links.owner.machine])
+    idsByOwner.set(key, [...(idsByOwner.get(key) ?? []), task.id])
+  }
+
   for (const line of queue.split('\n'))
     try {
       const r = JSON.parse(line)
       if (typeof r?.from !== 'string' || typeof r.text !== 'string') continue
-      const prefix = /^(STATUS|DONE|BLOCKED)\b/i.exec(r.text)
-      const kind = (prefix?.[1] ?? /^(STATUS|DONE|BLOCKED)$/i.exec(String(r.kind))?.[1])?.toUpperCase() as Kind
-      const key = JSON.stringify([r.from, typeof r.machine === 'string' ? r.machine : 'local'])
+      const from = r.from.trim()
+      const text = r.text.trim()
+      if (!from || !text || from === 'patrol') continue
+      const rawKind = typeof r.kind === 'string' ? r.kind.trim() : ''
+      if (rawKind && PATROL_SYSTEM_KINDS.has(rawKind.toLowerCase())) continue
+      const prefix = /^(STATUS|DONE|BLOCKED)\b/i.exec(text)
+      const structured = (prefix?.[1] ?? /^(STATUS|DONE|BLOCKED)$/i.exec(rawKind)?.[1])?.toUpperCase() as
+        StructuredKind | undefined
+      const kind: ReportKind | undefined =
+        structured ?? (!rawKind || rawKind.toLowerCase() === 'message' ? 'MESSAGE' : undefined)
+      const key = JSON.stringify([from, typeof r.machine === 'string' ? r.machine : 'local'])
       const seq = Number(r.seq) || 0,
         at = typeof r.t === 'number' ? r.t * 1000 : Date.parse(r.at)
-      if (!kind || seq <= (latest.get(key)?.seq ?? -1) || !Number.isFinite(at)) continue
-      latest.set(key, { kind, line: prefix ? r.text : `${kind} ${r.text}`, at, seq })
+      if (!kind || !Number.isFinite(at)) continue
+      const formattedLine = structured ? (prefix ? text : `${structured} ${text}`) : text
+      if (isNewerReport(latest.get(key), at, seq)) latest.set(key, { kind, line: formattedLine, at, seq })
+      if (kind === 'DONE') {
+        for (const taskId of idsByOwner.get(key) ?? []) {
+          if (!doneTargetsTask(r.task_id, formattedLine, taskId)) continue
+          const targetKey = JSON.stringify([key, taskId])
+          if (isNewerReport(latestTargetedDone.get(targetKey), at, seq))
+            latestTargetedDone.set(targetKey, { kind: 'DONE', line: formattedLine, at, seq, targetsTask: true })
+        }
+      }
     } catch {}
+
+  const patrolByOwner = new Map<string, PatrolOwnerSnapshot>()
+  const unreachableByMachine = new Map<string, PatrolOwnerSnapshot>()
+  for (const snapshot of patrolOwners) {
+    if (snapshot.agent === '_machine' && snapshot.state === 'blocked') {
+      const prev = unreachableByMachine.get(snapshot.machine)
+      if (!prev || snapshot.at >= prev.at) unreachableByMachine.set(snapshot.machine, snapshot)
+      continue
+    }
+    const key = JSON.stringify([snapshot.agent, snapshot.machine])
+    const prev = patrolByOwner.get(key)
+    if (!prev || snapshot.at >= prev.at) patrolByOwner.set(key, snapshot)
+  }
+
   return Object.fromEntries(
-    tree.flatMap(({ id, links, history, changedAt }) => {
-      const report = links?.owner && latest.get(JSON.stringify([links.owner.agent, links.owner.machine]))
-      const lastChange =
-        changedAt ?? history?.reduce((at, event) => Math.max(at, 'at' in event ? event.at : at), -Infinity) ?? -Infinity
-      return report && report.at >= lastChange ? [[id, report]] : []
+    tree.flatMap(task => {
+      if (!task.links?.owner) return []
+      const ownerKey = JSON.stringify([task.links.owner.agent, task.links.owner.machine])
+      const targeted = latestTargetedDone.get(JSON.stringify([ownerKey, task.id]))
+      const queued = latest.get(ownerKey)
+      const queueReport = targeted && isNewerReport(queued, targeted.at, targeted.seq) ? targeted : queued
+      const patrol = patrolByOwner.get(ownerKey)
+      const patrolDetail = patrol?.detail.trim() ?? ''
+      const patrolReport: TaskOwnerReport | undefined =
+        patrol && patrolDetail ? { kind: 'PATROL', line: patrolDetail, at: patrol.at, seq: 0 } : undefined
+      const unreachable = unreachableByMachine.get(task.links.owner.machine)
+      const unreachableReport: TaskOwnerReport | undefined =
+        unreachable && unreachable.detail.trim()
+          ? { kind: 'PATROL', line: unreachable.detail.trim(), at: unreachable.at, seq: 0 }
+          : undefined
+      const chosen = queueReport ?? patrolReport ?? unreachableReport
+      return chosen ? [[task.id, chosen]] : []
     }),
   )
 }
 
-const reportedStatus = (status: TaskNode['status'], report?: TaskOwnerReport): TaskNode['status'] =>
-  report ? ({ STATUS: 'working', DONE: 'done', BLOCKED: 'waits-on-other' } as const)[report.kind] : status
+const reportedStatus = (task: TaskNode, report?: TaskOwnerReport): TaskNode['status'] => {
+  if (!report || task.status === 'done' || task.status === 'dropped') return task.status
+  if (report.at < taskStatusChangedAt(task)) return task.status
+  if (report.kind === 'STATUS') return 'working'
+  if (report.kind === 'BLOCKED') return 'waits-on-other'
+  if (report.kind === 'DONE' && report.targetsTask) return 'done'
+  return task.status
+}
 
 /** The task report and linked PR facts shared by Timeline and model-read task rows. */
 function taskReportText(
@@ -79,10 +172,14 @@ function taskReportText(
   return parts.join(' · ')
 }
 
-export function taskTreeWithReports(tree: TaskTree, queue: string): TaskTree {
-  const reports = taskOwnerReports(tree, queue)
+export function taskTreeWithReports(
+  tree: TaskTree,
+  queue: string,
+  patrolOwners: readonly PatrolOwnerSnapshot[] = [],
+): TaskTree {
+  const reports = taskOwnerReports(tree, queue, patrolOwners)
   return tree.map(task => {
-    const status = reportedStatus(task.status, reports[task.id])
+    const status = reportedStatus(task, reports[task.id])
     return status === task.status ? task : { ...task, status }
   })
 }
@@ -93,15 +190,16 @@ export function taskReportRows(
   queue: string,
   facts: PrFacts,
   now: number,
+  patrolOwners: readonly PatrolOwnerSnapshot[] = [],
 ): Record<string, TaskTextRow> {
-  const reports = taskOwnerReports(tree, queue)
+  const reports = taskOwnerReports(tree, queue, patrolOwners)
   return Object.fromEntries(
     tree.map(task => {
       const report = reports[task.id]
       return [
         task.id,
         {
-          status: reportedStatus(task.status, report),
+          status: reportedStatus(task, report),
           report: taskReportText(report, !!task.links?.owner || !!task.links?.pr, task.links?.pr, facts, now),
         },
       ]
@@ -110,11 +208,13 @@ export function taskReportRows(
 }
 
 export function taskTextFacts(
-  session: Pick<Session, 'taskTree' | 'taskPrStates' | 'taskPrCiStates'>,
+  session: Pick<Session, 'taskTree' | 'taskPrStates' | 'taskPrCiStates'> & {
+    ledger?: Pick<Session['ledger'], 'patrolOwners'>
+  },
   queue: string,
   now: number,
 ): TaskTextFacts {
-  return { taskRows: taskReportRows(session.taskTree, queue, session, now) }
+  return { taskRows: taskReportRows(session.taskTree, queue, session, now, session.ledger?.patrolOwners ?? []) }
 }
 
 export function taskReportPage(
@@ -124,8 +224,9 @@ export function taskReportPage(
   facts: PrFacts,
   now: number,
   preserveTaskDetail = false,
+  patrolOwners: readonly PatrolOwnerSnapshot[] = [],
 ) {
-  const reports = taskOwnerReports(tree, queue)
+  const reports = taskOwnerReports(tree, queue, patrolOwners)
   const reportText = (id: string, hasOwner: boolean, url?: string) =>
     taskReportText(reports[id], hasOwner || !!url, url, facts, now)
   const withReport = (row: TimelinePage['rows'][number]) =>

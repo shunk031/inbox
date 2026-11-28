@@ -421,6 +421,7 @@ function timelineEntries(screen: PanelScreen, ui: PanelUi): Entry[] {
     { taskPrStates: screen.taskPrStates ?? {}, taskPrCiStates: screen.taskPrCiStates ?? {} },
     screen.taskReportAt ?? Date.now(),
     true,
+    screen.patrolOwners ?? [],
   )
   if (page.mode === 'detail' && page.selected) {
     const buttons: Button[] = page.selected.row.actions.map(action => ({
