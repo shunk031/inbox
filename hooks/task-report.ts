@@ -84,7 +84,8 @@ export function taskOwnerReports(
       if (typeof r?.from !== 'string' || typeof r.text !== 'string') continue
       const from = r.from.trim()
       const text = r.text.trim()
-      if (!from || !text || from === 'patrol') continue
+      const senderKey = from.toLowerCase()
+      if (!from || !text || senderKey === 'patrol' || senderKey === 'meta') continue
       const rawKind = typeof r.kind === 'string' ? r.kind.trim() : ''
       if (rawKind && PATROL_SYSTEM_KINDS.has(rawKind.toLowerCase())) continue
       const prefix = /^(STATUS|DONE|BLOCKED)\b/i.exec(text)

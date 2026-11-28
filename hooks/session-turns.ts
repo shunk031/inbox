@@ -201,6 +201,7 @@ export function recordPrompt<S extends Session>(
     s.taskTree,
     s.taskStatusMismatches,
     taskFacts,
+    s.lastActions,
   )
   const person = s.turn.person === null ? text : `${s.turn.person}\n\n${text}`
 

@@ -56,6 +56,7 @@ export function feedbackOf(
   turns: Turns,
   now: number,
   reportedAt?: number,
+  keepHandedOff = false,
 ): Feedback | null {
   const result = last?.result
   if (note && now - note.at < SETTLED_MS && note.at >= Math.max(last?.at ?? 0, result?.at ?? 0))
@@ -76,7 +77,8 @@ export function feedbackOf(
   if (pending === 'sending')
     return { is: 'sending', label: deliveryLabel('sending', last.text, last.reply), at: last.at }
   if (isUnreported) return { is: 'noComparison', at: last.at }
-  if (!isAwaiting && !isPrRowId(id) && isFoldingPress(id, last)) return { is: 'stillOpen', at: last.at }
+  if (!isAwaiting && !keepHandedOff && !isPrRowId(id) && isFoldingPress(id, last))
+    return { is: 'stillOpen', at: last.at }
 
   const isHandedStep = last.kind === 'handoff' && last.action.startsWith('step-')
 
@@ -103,7 +105,7 @@ export function feedbackIn(
   reportedAt?: number,
 ): Feedback | null {
   if (state.is === 'settled') return null
-  const f = feedbackOf(id, last, note, turns, now, reportedAt)
+  const f = feedbackOf(id, last, note, turns, now, reportedAt, state.is === 'handedOff')
   if (state.is !== 'held') return f
   const isFailedReply = f?.is === 'notSent' && last?.action === 'type' && last.at >= state.at
 

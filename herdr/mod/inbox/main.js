@@ -1,5 +1,5 @@
 // Built by herdr/build.ts with Bun 1.4.4 from herdr/src and hooks/. Do not edit.
-// Built at 2026-11-28T12:57:30.102Z. 229505 characters follow.
+// Built at 2026-11-28T15:29:02.809Z. 230028 characters follow.
 
 // src/main.ts
 import { View, div as div5 } from "gpui-kit";
@@ -320,7 +320,16 @@ function recommendedOption(options, rec) {
 var QUESTION_WORD = /^\s*(?:what|why|how|which|where|who)\b/i;
 function isQuestionBack(answer, options) {
   const text = answer.trim();
-  return text.endsWith("?") && (QUESTION_WORD.test(text) || recommendedOption(options, text) === null);
+  return /[?？]$/.test(text) && (QUESTION_WORD.test(text) || recommendedOption(options, text) === null);
+}
+function isUnreconciledQuestionReply(item, last) {
+  if (item?.kind !== "question")
+    return false;
+  if (last?.action !== "type" || !last.reply?.trim() || last.delivery?.state === "failed")
+    return false;
+  if (item.reportedAt !== undefined && item.reportedAt > last.at)
+    return false;
+  return !isQuestionBack(last.reply, item.options);
 }
 var FILLER = new Set([
   "the",
@@ -2182,7 +2191,7 @@ function pressUnderWaySince(f) {
     return f.at;
   return f?.is === "local" && f.result.state === "pending" ? f.result.at : null;
 }
-function feedbackOf(id, last, note, turns, now, reportedAt) {
+function feedbackOf(id, last, note, turns, now, reportedAt, keepHandedOff = false) {
   const result = last?.result;
   if (note && now - note.at < SETTLED_MS && note.at >= Math.max(last?.at ?? 0, result?.at ?? 0))
     return { is: "note", note: note.note, at: note.at };
@@ -2206,7 +2215,7 @@ function feedbackOf(id, last, note, turns, now, reportedAt) {
     return { is: "sending", label: deliveryLabel("sending", last.text, last.reply), at: last.at };
   if (isUnreported)
     return { is: "noComparison", at: last.at };
-  if (!isAwaiting && !isPrRowId(id) && isFoldingPress(id, last))
+  if (!isAwaiting && !keepHandedOff && !isPrRowId(id) && isFoldingPress(id, last))
     return { is: "stillOpen", at: last.at };
   const isHandedStep = last.kind === "handoff" && last.action.startsWith("step-");
   return {
@@ -2220,7 +2229,7 @@ function feedbackOf(id, last, note, turns, now, reportedAt) {
 function feedbackIn(id, state, last, note, turns, now, reportedAt) {
   if (state.is === "settled")
     return null;
-  const f = feedbackOf(id, last, note, turns, now, reportedAt);
+  const f = feedbackOf(id, last, note, turns, now, reportedAt, state.is === "handedOff");
   if (state.is !== "held")
     return f;
   const isFailedReply = f?.is === "notSent" && last?.action === "type" && last.at >= state.at;
@@ -3408,7 +3417,8 @@ function inboxView({
         delivery: pendingDeliveryAt(last, now),
         closedAs: "handled"
       };
-    return isHandedOff(last, turns) ? { is: "handedOff" } : { is: "open" };
+    const openItem = ledger.items.find((i) => i.id === id);
+    return isHandedOff(last, turns) || isUnreconciledQuestionReply(openItem, last) ? { is: "handedOff" } : { is: "open" };
   };
   const rowOf = (row) => {
     const state = stateOf(row.id);

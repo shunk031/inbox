@@ -1,5 +1,5 @@
-import type { Closed, Finding, Item, Ledger, Session, TaskStatusMismatch, TaskTree, Told } from '../types'
-import { CLOSED_CONTEXT_LIMIT } from './ask-match'
+import type { Closed, Finding, Item, LastAction, Ledger, Session, TaskStatusMismatch, TaskTree, Told } from '../types'
+import { CLOSED_CONTEXT_LIMIT, isUnreconciledQuestionReply } from './ask-match'
 import { NL, outcomeText } from './ledger-prompt'
 import type { Host } from './model-text'
 import { isOpen } from './status-limits'
@@ -115,8 +115,12 @@ export function answerNote(ledger: Ledger, text: string): string | null {
     : ["inbox: the user's message answers these open items from your earlier replies:", ...lines].join(NL)
 }
 
-function itemLine(item: Item): string {
-  return `- ${item.label ? `(${item.label}) ` : ''}${describe(item)} (close id: ${item.id})`
+function itemLine(item: Item, last?: LastAction): string {
+  const replyNote = isUnreconciledQuestionReply(item, last)
+    ? `; user replied ${JSON.stringify(clipLabel(last!.reply!.trim(), 80))} — still open; close with close tool if answered, redirected, or deferred`
+    : ''
+
+  return `- ${item.label ? `(${item.label}) ` : ''}${describe(item)}${replyNote} (close id: ${item.id})`
 }
 
 function findingLine(finding: Finding): string {
@@ -220,6 +224,7 @@ export function inboxText(
   taskTree: TaskTree = [],
   taskStatusMismatches: readonly TaskStatusMismatch[] = [],
   taskFacts: TaskTextFacts = {},
+  lastActions: Record<string, LastAction> = {},
 ): string {
   const findings = ledger.findings.filter(f => !f.feedOwned && !f.sourceManaged && f.kind !== 'progress')
   const taskById = new Map(taskTree.map(task => [task.id, task]))
@@ -244,7 +249,7 @@ export function inboxText(
   if (mismatches.length > 0) out.push('Task status mismatches:', ...mismatches)
   if (promptItems(ledger).length > 0) {
     out.push('Waiting on the user:')
-    for (const item of promptItems(ledger)) out.push(itemLine(item))
+    for (const item of promptItems(ledger)) out.push(itemLine(item, lastActions[item.id]))
   } else {
     out.push('Nothing is waiting on the user.')
   }
@@ -296,11 +301,12 @@ export function promptNotes(
   taskTree: TaskTree = [],
   taskStatusMismatches: readonly TaskStatusMismatch[] = [],
   taskFacts: TaskTextFacts = {},
+  lastActions: Record<string, LastAction> = {},
 ): { notes: string[]; told: Told; shownUnrecorded: boolean } {
   const notes: string[] = []
   const answer = prompt.isPress ? null : answerNote(ledger, prompt.text)
   if (answer) notes.push(answer)
-  const inbox = inboxText(host, ledger, prompt.isOpen, taskTree, taskStatusMismatches, taskFacts)
+  const inbox = inboxText(host, ledger, prompt.isOpen, taskTree, taskStatusMismatches, taskFacts, lastActions)
   const toldClosed = new Set(told.closed)
   const closed = closedText(ledger.closed.filter(d => !toldClosed.has(d.id)))
   const hasUnrecorded = ledger.unrecordedDecisions.length > 0
