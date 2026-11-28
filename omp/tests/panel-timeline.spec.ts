@@ -104,7 +104,7 @@ test('a selected child detail page draws its own title and stats without the tre
   expect(detail).not.toContain('> ● Root')
 })
 
-test('Timeline shows the fixture owner report, DONE status, PR facts, and a missing report', () => {
+test('Timeline keeps owner reports in detail while deriving DONE status in the tree', () => {
   const pr = 'https://github.com/example/repo/pull/12'
   const task = taskNode('release', 'Ship the release', 'working', NOW, { detail: 'Publish the build.' })
   task.links = { owner: { agent: 'worker', machine: 'local' }, pr }
@@ -115,15 +115,17 @@ test('Timeline shows the fixture owner report, DONE status, PR facts, and a miss
   const ui: PanelUi = { ...INITIAL_UI, tab: 'timeline', timelineSelection: 'release', selectedId: 'release' }
   const tree = strip(text(screen, ui))
   expect(tree).toContain('Completed')
-  expect(tree).toContain('DONE release: Release is ready')
-  expect(tree).toContain('PR open · CI passing')
+  expect(tree).not.toContain('DONE release: Release is ready')
 
   const detail = strip(text(screen, { ...ui, timelineDetailOpen: true }))
   expect(detail).toContain('Latest report')
   expect(detail).toContain('DONE release: Release is ready')
+  expect(detail).toContain('PR open · CI passing')
 
   const missing = taskScreen([task])
-  expect(strip(text(missing, ui))).toContain('No report yet · PR state unavailable · CI unavailable')
+  expect(strip(text(missing, { ...ui, timelineDetailOpen: true }))).toContain(
+    'No report yet · PR state unavailable · CI unavailable',
+  )
 })
 
 test('Timeline keeps Japanese titles and detail, and wraps mixed Japanese/ASCII latest reports', () => {

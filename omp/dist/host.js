@@ -10561,8 +10561,7 @@ function timelineLine(line, plan, isSelected, d) {
     const second = `     ${s.timelineChip(row.tone, row.statusLabel)}${ownerText}${toggle ? `  ${s.dim(`${toggle.key ?? ""} ${toggle.label}`)}` : ""}`;
     const titleRest = titleLines.slice(1).map((text) => `${" ".repeat(visibleLength(lead))}${s.tone(row.tone, s.bold(text))}`);
     const warnings = row.warnings.flatMap((warning) => wrapTimelineText(warning, Math.max(1, width - 8)).map((text, index) => `${" ".repeat(index === 0 ? 5 : 8)}${index === 0 ? `${s.tone("error", "\u26A0")} ` : ""}${text}`));
-    const report = row.reportLine ? wrapTimelineText(row.reportLine, Math.max(1, width - 8)).map((text, index) => `${" ".repeat(index === 0 ? 5 : 8)}${text}`) : [];
-    return [first, ...titleRest, second, ...warnings, ...report.map((text) => s.dim(text))].map((text) => s.timelineRow(fit(text, width), row.alternate));
+    return [first, ...titleRest, second, ...warnings].map((text) => s.timelineRow(fit(text, width), row.alternate));
   }
   const { selected } = plan;
   const row = selected.row;
