@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
 
+import { modTaskProjection } from '../hooks/mod-task-projection'
 import { modTaskTreeExport } from '../hooks/mod-task-tree-export'
-import { taskTreeExport, writeProjectionAtomically } from '../hooks/task-projection'
+import { taskTreeExport, taskTreeFromExport, writeProjectionAtomically } from '../hooks/task-projection'
+import { TASK_NODE_LIMIT } from '../hooks/task-tree'
 import { emptySession } from '../hooks/session-files'
 import type { TaskNode, TaskTree } from '../types'
 
@@ -62,7 +64,91 @@ describe('task-tree export', () => {
       pr: 'https://github.com/org/repo/pull/1',
     })
     expect(Object.keys(exported).sort()).toEqual(['saved_at', 'schema', 'session_id', 'tasks'])
-    expect(exported.tasks.every(task => Object.keys(task).length === 8)).toBe(true)
+    expect(exported.tasks[0]).toMatchObject({
+      created_at: '1970-01-01T00:00:00.001Z',
+      weight: 1,
+      detail: '',
+      notes: [],
+      history: [],
+      issue: null,
+    })
+
+    const restored = taskTreeFromExport(JSON.stringify(exported), 'session-2', 5_000_000)
+    expect(restored).toHaveLength(1)
+    expect(restored?.[0]).toMatchObject({
+      id: 'parent',
+      parentId: null,
+      status: 'working',
+      createdAt: 1,
+      updatedAt: 1,
+      links: { owner, pr: 'https://github.com/org/repo/pull/1' },
+    })
+    expect(taskTreeFromExport(JSON.stringify(exported), 'session-1', 5_000_000)).toBeNull()
+
+    // Breaks multi-node cycles, drops empty owners, and reparents children whose parent exceeds TASK_NODE_LIMIT.
+    const cyclic = {
+      schema: 1,
+      session_id: 'old',
+      saved_at: '2026-11-28T00:00:00Z',
+      tasks: [
+        { id: 'a', parent_id: 'b', title: 'A', status: 'working', owner: { agent: '  ', machine: 'local' } },
+        { id: 'b', parent_id: 'a', title: 'B', status: 'working', owner: { agent: 'w', machine: '' } },
+      ],
+    }
+    const broken = taskTreeFromExport(JSON.stringify(cyclic), 'new', 5_000_000)
+    expect(broken?.map(t => [t.id, t.parentId, t.links])).toEqual([
+      ['a', null, undefined],
+      ['b', null, undefined],
+    ])
+    const overflow = {
+      schema: 1,
+      session_id: 'old',
+      saved_at: '2026-11-28T00:00:00Z',
+      tasks: [
+        { id: 'first', parent_id: 'late-parent', title: 'First', status: 'working' },
+        ...Array.from({ length: TASK_NODE_LIMIT }, (_, i) => ({
+          id: i === TASK_NODE_LIMIT - 1 ? 'late-parent' : `filler-${i}`,
+          parent_id: null,
+          title: `Filler ${i}`,
+          status: 'working',
+        })),
+      ],
+    }
+    const capped = taskTreeFromExport(JSON.stringify(overflow), 'new', 5_000_000)
+    expect(capped).toHaveLength(TASK_NODE_LIMIT)
+    expect(capped?.[0]?.parentId).toBeNull()
+  })
+
+  test('applyHandoff imports only when the target session has no tasks and skips when populated', async () => {
+    const exported = JSON.stringify(taskTreeExport('old-session', [node('carried', 'working')], [], 1_000))
+    const written: TaskTree[] = []
+    const projection = await modTaskProjection(
+      {
+        exists: async p => p === '/tmp/old-session.json',
+        read: async () => exported,
+        write: async () => {},
+        home: async () => '/home/test',
+        handoff: async () => '/tmp/old-session.json',
+        projection: async () => undefined,
+        now: async () => 5_000,
+        log: () => {},
+      },
+      async () => ({ code: 0, stdout: '', stderr: '' }),
+    )
+    await projection.applyHandoff(
+      'new-session',
+      async () => false,
+      async tree => void written.push(tree),
+    )
+    expect(written).toHaveLength(1)
+    expect(written[0]?.[0]?.id).toBe('carried')
+
+    await projection.applyHandoff(
+      'new-session',
+      async () => true,
+      async tree => void written.push(tree),
+    )
+    expect(written).toHaveLength(1)
   })
 
   test('creates the parent directory, writes a temporary file, then renames it', async () => {

@@ -98,7 +98,10 @@ test('Timeline child rows use their subtree and omit dropped work from percent a
     task('child-dropped', { parentId: 'parent', status: 'dropped', weight: 99 }),
     task('dropped-root', { status: 'dropped', weight: 99 }),
   ]
-  const reported = taskTreeWithReports(tree, JSON.stringify({ seq: 1, t: 140, from: 'worker', text: 'DONE shipped' }))
+  const reported = taskTreeWithReports(
+    tree,
+    JSON.stringify({ seq: 1, t: 140, from: 'worker', text: 'DONE child-done: shipped' }),
+  )
   const active = weightedTaskProgressSegments(reported)
   const page = timelineData(reported, active, {}, [], now)
   const parent = page.rows.find(row => row.task.id === 'parent')!
@@ -106,7 +109,7 @@ test('Timeline child rows use their subtree and omit dropped work from percent a
 
   expect([parent.percent, page.progressCard.percentLabel, done.percent].join('|')).toBe('50.00%|50.00%|100.00%')
   const bars = [parent.progressBar, timelineBar(page.progressCard.segments, 10), done.progressBar].map(barText)
-  expect(bars.join('|')).toBe('━━━━━─────|━━━━━─────|━━━━━━━━━━')
+  expect(bars.join('|')).toBe('━━━━━─────|━━━━━─────|')
   expect(done).toMatchObject({ statusLabel: 'Completed', percent: '100.00%', completedUnits: { done: 1, total: 1 } })
 })
 

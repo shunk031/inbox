@@ -147,7 +147,9 @@ function sessionFields(saved: SavedSession, views: Record<string, PrView>): Sess
           entry[0].length <= 256 &&
           !!entry[1] &&
           typeof entry[1] === 'object' &&
-          ['working', 'idle', 'blocked', 'done'].includes((entry[1] as { state?: unknown }).state as string) &&
+          ['working', 'idle', 'blocked', 'done', 'unreachable'].includes(
+            (entry[1] as { state?: unknown }).state as string,
+          ) &&
           Number.isFinite((entry[1] as { since?: unknown }).since) &&
           (entry[1] as { since: number }).since >= 0,
       )

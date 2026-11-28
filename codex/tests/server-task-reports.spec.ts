@@ -15,7 +15,10 @@ test('Codex Timeline shows a DONE owner report, its PR facts, and the no-report 
   const stateDir = join(tempDir(), 'meta-patrol')
   mkdirSync(stateDir)
   const queuePath = join(stateDir, 'queue.jsonl')
-  writeFileSync(queuePath, `${JSON.stringify({ seq: 3, t: 100, from: 'worker', text: 'DONE Release is ready' })}\n`)
+  writeFileSync(
+    queuePath,
+    `${JSON.stringify({ seq: 3, t: 100, from: 'worker', text: 'DONE release: Release is ready' })}\n`,
+  )
   const { dir, call } = await setup(
     0,
     () => 100,
@@ -61,10 +64,10 @@ test('Codex Timeline shows a DONE owner report, its PR facts, and the no-report 
     )
   const page = makePage()
   assert.equal(page.rows[0]?.statusLabel, 'Completed')
-  assert.match(page.rows[0]?.reportLine ?? '', /DONE Release is ready · now · PR open · CI passing/)
+  assert.match(page.rows[0]?.reportLine ?? '', /DONE release: Release is ready · now · PR open · CI passing/)
   const report = page.selected?.details[0]
   assert.ok(report?.label === 'Latest report')
-  assert.match(report.text, /DONE Release is ready/)
+  assert.match(report.text, /DONE release: Release is ready/)
 
   unlinkSync(queuePath)
   const missing = (await request()) as unknown as { result: { structuredContent: TabView } }

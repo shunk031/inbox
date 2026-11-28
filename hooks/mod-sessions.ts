@@ -1,4 +1,4 @@
-import type { Away, DemoCopy, LastAction, RowNote, Session } from '../types'
+import type { Away, DemoCopy, Dialog, LastAction, Ledger, RowNote, Session } from '../types'
 import { emptySession, upgradeSession, type SavedSession } from './session-files'
 import { sessionToolFields, TOOL_FIELDS } from './tool-schemas'
 import { recorded } from './session-presses'
@@ -7,7 +7,7 @@ import type { AgentTool } from './tools'
 import { exclusiveKeys, orderedKeys } from './session-host'
 import { withDemoPresence } from './demo'
 import { sessionView, type SessionView } from './session-view'
-import type { Holds } from './timing'
+import { SETTLED_MS, type Holds } from './timing'
 import { taskReminderSession } from './task-reminder'
 import { taskTreeFromStatus } from './task-tree'
 import { taskTreeWithReports } from './task-report'
@@ -89,7 +89,14 @@ export function drawnState(
   holds: Holds,
   settleWindowMs: number,
   taskReportQueue = '',
-): DemoCopy & { view: SessionView; isDemo: boolean; showsDemoNotices: boolean; isUnread: boolean; now: number } {
+): DemoCopy & {
+  patrolOwners: Ledger['patrolOwners']
+  view: SessionView
+  isDemo: boolean
+  showsDemoNotices: boolean
+  isUnread: boolean
+  now: number
+} {
   const { ledger, stop, prViews, lastActions, presence } = session
   const turns = { turnsStarted: presence.turnsStarted, turnsApplied: presence.turnsApplied }
   const drawn: DemoCopy = demo ?? {
@@ -102,7 +109,7 @@ export function drawnState(
     timelineTaskTree: session.taskTree,
   }
   const isUnread = demo === null && unreadable === conversationId
-  const timelineTaskTree = taskTreeWithReports(drawn.timelineTaskTree, taskReportQueue)
+  const timelineTaskTree = taskTreeWithReports(drawn.timelineTaskTree, taskReportQueue, drawn.ledger.patrolOwners ?? [])
   const view = sessionView(
     drawnSession(session, drawn, demo !== null, now),
     now,
@@ -114,6 +121,7 @@ export function drawnState(
 
   return {
     ...drawn,
+    patrolOwners: drawn.ledger.patrolOwners,
     timelineTaskTree,
     lastActions: view.lastActions,
     view,
@@ -131,6 +139,41 @@ export const DESKTOP_APP_ENTRYPOINTS = ['claude-desktop', 'claude-desktop-3p']
 export function cutOffUpdate<S extends Session>(s: S): S {
   return s.presence.isUpdating ? { ...s, presence: { ...s.presence, isUpdating: false, ledgerState: 'failed' } } : s
 }
+
+export function withPersonLine<S extends Session>(s: S, line: string): S {
+  return { ...s, turn: { ...s.turn, person: s.turn.person === null ? line : `${s.turn.person}\n\n${line}` } }
+}
+
+export const withHandoffTree = <S extends Session>(s: S, taskTree: S['taskTree']): S =>
+  s.taskTree.length === 0 ? { ...s, taskTree } : s
+
+export const needsSessionCatchUp = (
+  isEmpty: boolean,
+  presence: Session['presence'],
+  isUnread: boolean,
+  turns: number | null,
+): boolean =>
+  presence.ledgerState !== 'current' ||
+  presence.turnsStarted > presence.turnsApplied ||
+  (!isUnread && isEmpty && (turns ?? 0) > 0)
+
+export const withDialog = (dialogs: Dialog[], dialog: Dialog): Dialog[] => [
+  ...dialogs.filter(x => x.key !== dialog.key),
+  dialog,
+]
+
+export const withoutDialog = (dialogs: Dialog[], key: string | null): Dialog[] =>
+  key === null ? [] : dialogs.filter(x => x.key !== key)
+
+export const latestHiddenNote = (
+  notes: Record<string, RowNote>,
+  drawnIds: ReadonlySet<string>,
+  now: number,
+): RowNote | undefined =>
+  Object.entries(notes)
+    .filter(([id, n]) => !drawnIds.has(id) && now - n.at < SETTLED_MS)
+    .map(([, n]) => n)
+    .sort((a, b) => b.at - a.at)[0]
 
 /** Row presses keep only their PR records, whose rows outlive a conversation's items. */
 export function withoutRowActions(lastActions: Record<string, LastAction>): Record<string, LastAction> {

@@ -1,4 +1,4 @@
-import type { Draft, FoldKind, Stop, TaskPrCiState, TaskPrState } from '../../types'
+import type { Draft, FoldKind, PatrolOwnerSnapshot, Stop, TaskPrCiState, TaskPrState } from '../../types'
 import type { PrPress } from '../../hooks/pr-press'
 import { noteText } from '../../hooks/press-reducer'
 import type { RowPress } from '../../hooks/presses'
@@ -60,6 +60,7 @@ export type PanelScreen = {
   timelineSelection?: string | null
   timelineFolded?: string[]
   taskReportQueue?: string
+  patrolOwners?: PatrolOwnerSnapshot[]
   taskReportAt?: number
   taskPrStates?: Record<string, TaskPrState>
   taskPrCiStates?: Record<string, TaskPrCiState>

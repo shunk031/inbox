@@ -22,6 +22,7 @@ export const EMPTY: Ledger = {
   findings: [],
   closedFindings: [],
   untrackedWork: [],
+  patrolOwners: [],
   prs: [],
   prOrder: null,
   nextId: 1,

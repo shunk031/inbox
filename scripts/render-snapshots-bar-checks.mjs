@@ -1,5 +1,7 @@
 import { cellWidth } from '../hooks/text.ts'
 import { TEXT_COLUMN, timelineRowBarWidth } from '../hooks/layout.ts'
+const parentTaskMarkers = ['Snapshot root', 'Snapshot long']
+const leafTaskMarkers = ['折り返し用', '深い階層']
 export const taskMarkers = ['Snapshot root', '折り返し用', 'Snapshot long', '深い階層']
 export const failure = (e, r, x, a, m) => `FAIL ${e.view}/${e.scenario}/${e.width} ${r} ${x}→${a} ${m}`
 export const barTracks = line => [...line.matchAll(/[━─]+/gu)].map(([track]) => track)
@@ -51,16 +53,26 @@ export function checkTimelineBars(entry, frame, bodyColumns = entry.width) {
   lines.forEach((line, i) => {
     const value = percent(line),
       marker = taskMarkers.find(m => line.includes(m)),
+      isParent = marker ? parentTaskMarkers.includes(marker) : false,
       rows = barTracks(marker ? line.slice(line.indexOf(marker)) : ''),
-      invalid = marker ? value === undefined : value !== undefined || /[◐●✕○▸▾]/u.test(line)
+      invalid = marker
+        ? isParent
+          ? value === undefined
+          : value !== undefined
+        : value !== undefined || /[◐●✕○▸▾]/u.test(line)
     if (i <= bottom || completedFold.test(line)) return
     if (invalid) fail(`row:${i + 1}`, 'task row', 'unclassified', 'row cannot be classified')
-    if (marker && rows.length !== (width ? 1 : 0)) fail(`row:${i + 1}`, width ? 1 : 0, rows.length, 'row bar presence')
-    else if (marker && width) check(`row-bar:${i + 1}`, rows[0], value, 10)
+    if (marker && rows.length !== (isParent && width ? 1 : 0))
+      fail(`row:${i + 1}`, isParent && width ? 1 : 0, rows.length, 'row bar presence')
+    else if (isParent && width) check(`row-bar:${i + 1}`, rows[0], value, 10)
   })
-  if (entry.fixture !== 'base-empty')
-    taskMarkers
+  if (entry.fixture !== 'base-empty') {
+    parentTaskMarkers
       .filter(marker => !lines.some(line => line.includes(marker) && percent(line) !== undefined))
       .forEach(marker => fail(marker, 'title-line percent', 'missing', 'row cannot be classified'))
+    leafTaskMarkers
+      .filter(marker => !lines.some(line => line.includes(marker) && percent(line) === undefined))
+      .forEach(marker => fail(marker, 'leaf title row', 'missing', 'row cannot be classified'))
+  }
   return errors
 }

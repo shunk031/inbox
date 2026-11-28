@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { applyTaskOwnerFacts, observedTaskOwnerFact, taskOwnerKey } from '../hooks/task-facts'
+import { applyTaskOwnerFacts, observedTaskOwnerFact, taskOwnerKey, taskOwnerLabel } from '../hooks/task-facts'
 import type { TaskNode } from '../types'
 
 const NOW = 1_000_000
@@ -20,12 +20,13 @@ const task = (change: Partial<TaskNode> = {}): TaskNode => ({
   ...change,
 })
 
-test('owner idle for 15 minutes stalls a working task without changing its status', () => {
+test('idle and done owners do not stall a working task', () => {
   const original = [task()]
-  const facts = { [taskOwnerKey(owner)]: { state: 'idle' as const, since: NOW - 15 * 60_000 } }
-  const result = applyTaskOwnerFacts(original, facts)
+  const idle = { [taskOwnerKey(owner)]: { state: 'idle' as const, since: NOW - 15 * 60_000 } }
+  const done = { [taskOwnerKey(owner)]: { state: 'done' as const, since: NOW - 120_000 } }
 
-  expect(result.stalledSince).toEqual({ 'task-1': NOW - 15 * 60_000 })
+  expect(applyTaskOwnerFacts(original, idle).stalledSince).toEqual({})
+  expect(applyTaskOwnerFacts(original, done).stalledSince).toEqual({})
   expect(original[0]?.status).toBe('working')
 })
 
@@ -33,11 +34,17 @@ test('unknown owner state adds no marker', () => {
   expect(applyTaskOwnerFacts([task()], {})).toMatchObject({ stalledSince: {} })
 })
 
-test('a finished owner keeps its stalled marker', () => {
-  const facts = { [taskOwnerKey(owner)]: { state: 'done' as const, since: NOW - 120_000 } }
-  const result = applyTaskOwnerFacts([task()], facts)
+test('blocked and unreachable owners mark a working task stalled and format owner labels', () => {
+  const blocked = { [taskOwnerKey(owner)]: { state: 'blocked' as const, since: NOW - 120_000 } }
+  const remote = { machine: 'gpu-box', agent: 'korch' }
+  const unreachable = { [taskOwnerKey(remote)]: { state: 'unreachable' as const, since: NOW - 60_000 } }
 
-  expect(result.stalledSince).toEqual({ 'task-1': NOW - 120_000 })
+  expect(applyTaskOwnerFacts([task()], blocked).stalledSince).toEqual({ 'task-1': NOW - 120_000 })
+  expect(applyTaskOwnerFacts([task({ links: { owner: remote } })], unreachable).stalledSince).toEqual({
+    'task-1': NOW - 60_000,
+  })
+  expect(taskOwnerLabel(owner, blocked)).toBe('worker-1 · blocked')
+  expect(taskOwnerLabel(remote, unreachable)).toBe('korch@gpu-box · unreachable')
 })
 
 test('a repeated non-working observation retains its start time', () => {

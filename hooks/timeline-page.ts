@@ -3,12 +3,14 @@ import type {
   TaskFactWarning,
   TaskHistoryEvent,
   TaskNode,
+  TaskOwnerFacts,
   TaskProgressSegments,
   TaskStatusMismatch,
   TaskTree,
 } from '../types'
 import { prMarkId } from './pr-rows'
 import { shortAgo } from './rows'
+import { taskOwnerLabel } from './task-facts'
 import { weightedTaskProgressSegments } from './task-tree'
 import type { PrAction } from './pr-press'
 import type { ActionView } from './rows'
@@ -56,6 +58,7 @@ type TimelineNode = {
   completedUnits: { done: number; total: number }
   status: TimelineState
   statusLabel: string
+  ownerLabel?: string
   tone: TimelineTone
   mark: string
   alternate: boolean
@@ -237,6 +240,7 @@ export function timelineData(
   warnings: readonly TaskFactWarning[],
   now: number,
   taskStatusMismatches: readonly TaskStatusMismatch[] = [],
+  ownerFacts: TaskOwnerFacts = {},
 ): TimelineData {
   const children = new Map<string | null, TaskNode[]>()
   for (const task of tree) children.set(task.parentId, [...(children.get(task.parentId) ?? []), task])
@@ -251,6 +255,7 @@ export function timelineData(
   const visit = (siblings: TaskNode[], depth: number, guides: string[]) => {
     siblings.forEach((task, index) => {
       const childrenOfTask = children.get(task.id) ?? []
+      const hasChildren = childrenOfTask.length > 0
       const hasLaterSibling = index < siblings.length - 1
       const connector = depth === 0 ? '' : hasLaterSibling ? '├─ ' : '└─ '
       const status = taskStatus(task, stalled)
@@ -258,20 +263,22 @@ export function timelineData(
       const taskSegments = weightedTaskProgressSegments(tree, stalled, task.id)
       const progress = percent(taskSegments.total > 0 ? taskSegments.done / taskSegments.total : 0)
       const completedUnits = completedLeaves(tree, task.id)
+      const ownerLabel = taskOwnerLabel(task.links?.owner, ownerFacts)
       rows.push({
         task: timelineTask(task, now),
         depth,
         guides,
         prefix: `${guides.join('')}${connector}`,
         hasLaterSibling,
-        hasChildren: childrenOfTask.length > 0,
+        hasChildren,
         progress: progress.value,
         percent: progress.label,
-        progressBar: timelineBar(taskSegments, 10),
+        progressBar: hasChildren ? timelineBar(taskSegments, 10) : [],
         progressSegments: taskSegments,
         completedUnits,
         status,
         statusLabel: presentation.label,
+        ...(ownerLabel ? { ownerLabel } : {}),
         tone: presentation.tone,
         mark: presentation.mark,
         alternate: rows.length % 2 === 1,
@@ -429,63 +436,39 @@ export function timelinePage(
     }
   }
   selected ??= rows[0]
+  const rowAction = (
+    action: TimelineRowAction['action'],
+    id: string,
+    label: string,
+    hotkey: string,
+    emphasis: TimelineRowAction['emphasis'] = 'normal',
+  ): TimelineRowAction => ({ action, id, label, hotkey, kind: 'view', emphasis })
   const drawnRows = rows.map(row => {
     const isSelected = row.task.id === selected?.task.id
     const isFolded = foldedIds.has(row.task.id)
     const actions: TimelineRowAction[] = row.isCompletedFold
       ? [
-          {
-            action: 'toggle-branch',
-            id: COMPLETED_FOLD_ID,
-            label: completedFolded ? 'Show completed' : 'Hide completed',
-            hotkey: 'enter',
-            kind: 'view',
-            emphasis: 'quiet',
-          },
+          rowAction(
+            'toggle-branch',
+            COMPLETED_FOLD_ID,
+            completedFolded ? 'Show completed' : 'Hide completed',
+            'enter',
+            'quiet',
+          ),
         ]
       : isDetailOpen && isSelected
-        ? [
-            {
-              action: 'back',
-              id: row.task.id,
-              label: 'Back to timeline',
-              hotkey: 'b',
-              kind: 'view',
-              emphasis: 'normal',
-            },
-          ]
+        ? [rowAction('back', row.task.id, 'Back to timeline', 'b')]
         : [
-            ...(isSelected
-              ? [
-                  {
-                    action: 'detail' as const,
-                    id: row.task.id,
-                    label: 'Open details',
-                    hotkey: 'enter',
-                    kind: 'view' as const,
-                    emphasis: 'normal' as const,
-                  },
-                ]
-              : [
-                  {
-                    action: 'select' as const,
-                    id: row.task.id,
-                    label: 'Select',
-                    hotkey: 'enter',
-                    kind: 'view' as const,
-                    emphasis: 'normal' as const,
-                  },
-                ]),
+            rowAction(isSelected ? 'detail' : 'select', row.task.id, isSelected ? 'Open details' : 'Select', 'enter'),
             ...(isSelected && row.hasChildren
               ? [
-                  {
-                    action: 'toggle-branch' as const,
-                    id: row.task.id,
-                    label: isFolded ? 'Open branch' : 'Close branch',
-                    hotkey: isFolded ? 'l' : 'h',
-                    kind: 'view' as const,
-                    emphasis: 'quiet' as const,
-                  },
+                  rowAction(
+                    'toggle-branch',
+                    row.task.id,
+                    isFolded ? 'Open branch' : 'Close branch',
+                    isFolded ? 'l' : 'h',
+                    'quiet',
+                  ),
                 ]
               : []),
           ]

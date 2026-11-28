@@ -18,7 +18,7 @@ import { inboxView, perTurnStatus } from './view'
 import type { UpdateRecovery } from './view'
 import { isRowTab } from './tabs'
 import { statusPage } from './status-page'
-import { applyTaskOwnerFacts, taskOwnerKey } from './task-facts'
+import { applyTaskOwnerFacts, isOwnerStalled, taskOwnerKey } from './task-facts'
 import { timelineData } from './timeline-page'
 import type { TimelineData } from './timeline-page'
 import type { InboxView } from './view'
@@ -134,19 +134,42 @@ export function sessionView(
     lastTypedMessageAt: s.presence.lastTypedMessageAt,
   })
   const ownerFacts: TaskOwnerFacts = {}
+  const unreachableMachines = new Map<string, number>()
+  for (const snapshot of l.patrolOwners ?? []) {
+    if (snapshot.agent === '_machine' && snapshot.state === 'blocked') {
+      const prior = unreachableMachines.get(snapshot.machine)
+      if (prior === undefined || snapshot.at > prior) unreachableMachines.set(snapshot.machine, snapshot.at)
+      continue
+    }
+    const key = taskOwnerKey({ machine: snapshot.machine, agent: snapshot.agent })
+    if (!ownerFacts[key] || ownerFacts[key]!.since < snapshot.at)
+      ownerFacts[key] = { state: snapshot.state, since: snapshot.at }
+  }
   for (const finding of l.findings) {
     if (!finding.owner || !finding.ownerFact) continue
+    if (finding.owner.agent === '_machine' && finding.ownerFact.state === 'blocked') {
+      const prior = unreachableMachines.get(finding.owner.machine)
+      if (prior === undefined || finding.ownerFact.since > prior)
+        unreachableMachines.set(finding.owner.machine, finding.ownerFact.since)
+      continue
+    }
     const key = taskOwnerKey(finding.owner)
     if (!ownerFacts[key] || ownerFacts[key]!.since < finding.ownerFact.since) ownerFacts[key] = finding.ownerFact
   }
   Object.assign(ownerFacts, s.taskOwnerFacts)
+  for (const task of [...s.taskTree, ...timelineTaskTree]) {
+    const owner = task.links?.owner
+    if (!owner) continue
+    const unreachableAt = unreachableMachines.get(owner.machine)
+    if (unreachableAt !== undefined) ownerFacts[taskOwnerKey(owner)] = { state: 'unreachable', since: unreachableAt }
+  }
   const taskOwnerView = applyTaskOwnerFacts(s.taskTree, ownerFacts)
   const timelineOwnerView =
     timelineTaskTree === s.taskTree ? taskOwnerView : applyTaskOwnerFacts(timelineTaskTree, ownerFacts)
   const feedStalledSince = Object.fromEntries(
     l.findings.flatMap(finding => {
       const fact = finding.owner ? ownerFacts[taskOwnerKey(finding.owner)] : undefined
-      return finding.kind === 'progress' && fact && fact.state !== 'working' ? [[finding.id, fact.since]] : []
+      return finding.kind === 'progress' && fact && isOwnerStalled(fact.state) ? [[finding.id, fact.since]] : []
     }),
   )
 
@@ -163,6 +186,7 @@ export function sessionView(
       s.taskFactWarnings,
       now,
       s.taskStatusMismatches,
+      ownerFacts,
     ),
     taskProgressSegments: taskOwnerView.segments,
     taskStalledSince: taskOwnerView.stalledSince,

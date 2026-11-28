@@ -11,7 +11,7 @@ test('the mod polls a local task owner through its host runner', async ($, on) =
   world($, on, [])
   w.ghAnswers.push({
     match: args => args[0] === 'herdr' && args[1] === 'agent',
-    stdout: JSON.stringify({ result: { agent: { agent_status: 'idle' } } }),
+    stdout: JSON.stringify({ result: { agent: { agent_status: 'blocked' } } }),
   })
 
   await $.session.start({ cwd: '/tmp/project', surface: 'terminal', isInteractive: true })

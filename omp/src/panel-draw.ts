@@ -103,12 +103,11 @@ function timelineLine(line: Line, plan: TimelineLinePlan, isSelected: boolean, d
   const { ui, width, style: s } = d
   if (plan.kind === 'tree') {
     const row = plan.row
-    const bar =
-      row.progressBar.map(part => s.tone(part.tone, part.mark.repeat(part.count))).join('') ||
-      s.tone('muted', '─'.repeat(10))
     const lead = ` ${isSelected ? s.tone('accent', '❯') : ' '} ${row.prefix}${s.tone(row.tone, row.mark)} `
-    const metrics = `${bar} ${s.tone(row.tone, row.percent)}`
-    const firstRoom = Math.max(1, width - visibleLength(lead) - visibleLength(metrics) - 2)
+    const metrics = row.hasChildren
+      ? `${row.progressBar.map(part => s.tone(part.tone, part.mark.repeat(part.count))).join('') || s.tone('muted', '─'.repeat(10))} ${s.tone(row.tone, row.percent)}`
+      : ''
+    const firstRoom = Math.max(1, width - visibleLength(lead) - (metrics ? visibleLength(metrics) + 2 : 0))
     const firstTitle = takeTimelineCells(row.task.title, firstRoom)
     const continuationRoom = Math.max(1, width - visibleLength(lead))
     const titleLines = [firstTitle.shown]
@@ -118,9 +117,14 @@ function timelineLine(line: Line, plan: TimelineLinePlan, isSelected: boolean, d
       titleLines.push(next.shown)
       remaining = next.rest
     }
-    const first = spread(`${lead}${s.tone(row.tone, s.bold(titleLines[0]!))}`, metrics, width)
+    const first = metrics
+      ? spread(`${lead}${s.tone(row.tone, s.bold(titleLines[0]!))}`, metrics, width)
+      : `${lead}${s.tone(row.tone, s.bold(titleLines[0]!))}`
     const toggle = line.buttons.find(button => button.press.action === 'timeline-toggle')
-    const second = `     ${s.timelineChip(row.tone, row.statusLabel)}${toggle ? `  ${s.dim(`${toggle.key ?? ''} ${toggle.label}`)}` : ''}`
+    const ownerText = row.ownerLabel
+      ? `  ${row.status === 'stalled' ? s.tone('error', row.ownerLabel) : s.dim(row.ownerLabel)}`
+      : ''
+    const second = `     ${s.timelineChip(row.tone, row.statusLabel)}${ownerText}${toggle ? `  ${s.dim(`${toggle.key ?? ''} ${toggle.label}`)}` : ''}`
     const titleRest = titleLines
       .slice(1)
       .map(text => `${' '.repeat(visibleLength(lead))}${s.tone(row.tone, s.bold(text))}`)

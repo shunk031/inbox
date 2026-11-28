@@ -143,7 +143,12 @@ export function makeSessionHost(
     const current = !isDemo && s.presence.isUpdating ? await reconcileUpdateStatus(dir, id) : s
     const at = now()
     const taskReportQueue = isDemo ? '' : ((await deps.taskReportQueue?.()) ?? '')
-    const timelineTaskTree = taskTreeWithReports(isDemo ? demoTaskTree(at) : current.taskTree, taskReportQueue)
+    const patrolOwners = isDemo ? [] : (current.ledger.patrolOwners ?? [])
+    const timelineTaskTree = taskTreeWithReports(
+      isDemo ? demoTaskTree(at) : current.taskTree,
+      taskReportQueue,
+      patrolOwners,
+    )
     const view = viewOf(current, at, holds, timelineTaskTree)
     const trust = isDemo ? null : hooksTrustNow(current, id)
     const herdrAsk = isDemo ? null : await deps.herdrAsk?.view().catch(() => null)
@@ -151,6 +156,7 @@ export function makeSessionHost(
     return {
       ...view,
       taskReportQueue,
+      patrolOwners,
       taskPrStates: current.taskPrStates,
       taskPrCiStates: current.taskPrCiStates,
       ...(trust ? { hooksTrust: trust } : {}),
