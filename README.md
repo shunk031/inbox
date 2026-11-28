@@ -230,6 +230,9 @@ ChatGPT app has no such line. omp has a line with the same counts. It says
 Inside a Herdr pane, Claude Code, omp and the Codex CLI also report to Herdr's
 sidebar, as pane tokens:
 
+Set `INBOX_HERDR_PROMPT_COMMAND` to an executable (off by default) that accepts the pane id and prompt text as arguments. It must send only when pane input is empty and return 0 only after submission; other exits leave candidates for the next `inbox:` text.
+Hosts run it detached with a five-second timeout. Codex forwards the setting to its Inbox MCP server. Claude desktop does not run in a Herdr pane, so it keeps its existing Stop handling.
+
 | Token | Holds |
 |---|---|
 | `inbox` | What waits on you, in one line |

@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { flattenConversation } from '../../hooks/conversation'
 import { isCompareInBackground } from '../../hooks/clients'
 import { screenText } from '../../hooks/inbox-text'
+import { HERDR_PROMPT_COMMAND, runHerdrPromptIfEmpty } from '../../hooks/herdr-prompt'
 import type { ScreenTab } from '../../hooks/inbox-text'
 import { ghFinder, ghIn } from '../../hooks/gh'
 import { CLEARED_TOKENS, delegatesInHerdr, herdrCheckGate, herdrTokens } from '../../hooks/herdr'
@@ -233,6 +234,7 @@ export function sessionCalls(context: HostContext) {
   function updateHostFor(ctx: OmpContext): UpdateHost<OmpState> {
     const host = hostFor(ctx)
     const id = sessionIdOf(ctx)
+    const herdrPromptCommand = process.env[HERDR_PROMPT_COMMAND]
 
     return {
       ...host,
@@ -241,6 +243,11 @@ export function sessionCalls(context: HostContext) {
       background: results => deps.background(results),
       ...(deps.isNextBuild ? { records: statusRecords(dir, id) } : {}),
       recordedItemsOnly: isRecordedItemsOnly(deps.recordedItemsOnly),
+      ...(deps.herdrPane && herdrPromptCommand
+        ? {
+            sendUnrecordedPrompt: (_s, text) => runHerdrPromptIfEmpty(run, herdrPromptCommand, deps.herdrPane, text),
+          }
+        : {}),
       catchUp: s =>
         askOverConversation(
           host,

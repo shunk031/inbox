@@ -245,6 +245,37 @@ test('a timed-out Stop update allows the reply and keeps next-prompt delivery', 
   expect(next.context?.join('\n') ?? '').toContain('Possibly unrecorded decisions in your last reply:')
 })
 
+test('a configured Herdr prompt sender lets Stop return while the ledger update runs in the background', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  world($, on, [], {
+    INBOX_RECORDED_ITEMS_ONLY: '1',
+    HERDR_PANE_ID: 'w1:p1',
+    INBOX_HERDR_PROMPT_COMMAND: '/test/guarded-sender',
+  })
+  let release!: () => void
+  let started!: () => void
+  const held = new Promise<void>(resolve => (release = resolve))
+  const entered = new Promise<void>(resolve => (started = resolve))
+  w.ledgerReply = 'NONE'
+  w.ledgerHold = () => {
+    started()
+    return held
+  }
+  await $.session.start({ cwd: '/tmp/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'Prepare the release', turnId: 'herdr-unrecorded-stop' })
+
+  let stopped = false
+  const stopping = $.classic.Stop({ last_assistant_message: 'The release is ready.' } as never).then(result => {
+    stopped = true
+    return result
+  })
+  await entered
+  await Promise.resolve()
+  expect(stopped).toBe(true)
+  release()
+  expect(await stopping).not.toHaveProperty('block')
+})
+
 test('Stop without candidates allows the reply and runs only one ledger update', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   const prompts: string[] = []

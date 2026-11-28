@@ -63,12 +63,10 @@ import {
   taskNotice,
   waitsOnDelegate,
 } from './children'
-import { CATCH_UP_CALL, runUpdates } from './session-host'
+import { CATCH_UP_CALL, isRecordedItemsOnly, runUpdates } from './session-host'
 import { heardCall } from './call-record'
-import { isRecordedItemsOnly } from './session-host'
 import { fetchPrs as fetchSessionPrs, fetchTaskOwnerFacts, isPrFetchDue, taskPrUrls } from './host-prs'
-import { tabPrs } from './pr-fetch'
-import type { FetchAsk } from './pr-fetch'
+import { tabPrs, type FetchAsk } from './pr-fetch'
 import { prSharedStore } from './mod-pr-shared'
 import { refreshStatus, type StatusCall, type StatusRecords, type RecordFiles } from './status-records'
 import { upgradedTimelineDetailOpen, upgradedTimelineFolded, upgradedTimelineSelection } from './timeline-state'
@@ -90,6 +88,7 @@ import { tasksRunBy } from './reply-parse'
 import { CLAUDE_CODE, guidedCloseDescription } from './model-text'
 import { tasksDescription } from './tool-descriptions'
 import { statusCarryTextForSession, screenText, unrecordedDecisionsText, type ScreenTab } from './inbox-text'
+import { herdrPromptSender } from './herdr-prompt'
 import { catchUpPrompt, dialogActivity, dialogQuestions, toolActivity, transcriptCatchUpPrompt } from './catch-up-text'
 import { systemText } from './ledger-prompt'
 import { readInboxInstructions } from './mod-instructions'
@@ -162,8 +161,7 @@ import {
   type Holds,
 } from './timing'
 import { helpKeys, UNDO_KEY } from './help'
-import { agentTools } from './tools'
-import type { AgentTool } from './tools'
+import { agentTools, type AgentTool } from './tools'
 import {
   ARRIVAL_TABS,
   closedGroups,
@@ -618,7 +616,6 @@ function saveEngine($: EngineInterface): SaveEngine {
   }
 }
 
-/** Calls the inbox model, reports the call, and returns the answer. */
 async function askInboxModel(
   $: EngineInterface,
   prompt: string,
@@ -663,7 +660,6 @@ function readPersonInstructions($: EngineInterface): Promise<string | null> {
   )
 }
 
-/** A next build's Status call records folder. */
 async function recordsFolder($: EngineInterface): Promise<string | null> {
   const config = await configFolder($)
 
@@ -686,6 +682,12 @@ function commandCalls($: EngineInterface): CommandCalls {
 
 function processRun($: EngineInterface) {
   return runOf(commandCalls($))
+}
+
+async function claudeHerdrPromptSender($: EngineInterface) {
+  const [pane, command] = await Promise.all([$.env.get('HERDR_PANE_ID'), $.env.get('INBOX_HERDR_PROMPT_COMMAND')])
+
+  return herdrPromptSender(processRun($), pane, command)
 }
 
 async function perform(
@@ -733,12 +735,10 @@ async function deliver($: EngineInterface, owner: Owner, text: string, deliveryI
   )
 }
 
-/** The shipped comparison template. */
 function comparePagePath($: EngineInterface): string {
   return `${$.plugin.root}/hooks/${COMPARE_PAGE_FILE}`
 }
 
-/** The mod host for one conversation. */
 function sessionHost(
   $: EngineInterface,
   owner: Owner,
@@ -875,7 +875,6 @@ async function redrawAfterReload($: EngineInterface) {
   await redrawAtCompareEnd($)
 }
 
-/** The Status call after a catch-up, over the whole transcript. */
 function catchUpStatus($: EngineInterface, owner: Owner, transcript: string): StatusCall {
   return {
     exchange: { kind: 'catch-up', conversation: transcript },
@@ -884,7 +883,6 @@ function catchUpStatus($: EngineInterface, owner: Owner, transcript: string): St
   }
 }
 
-/** Builds a catch-up answer from a conversation fork or its transcript. */
 async function catchUpReply($: EngineInterface, owner: Owner): Promise<CatchUpReply> {
   if (!isCurrent(owner)) return { kind: 'failed', heard: null }
   const [{ ledger }, shown, transcript] = await Promise.all([
@@ -907,7 +905,6 @@ async function catchUpReply($: EngineInterface, owner: Owner): Promise<CatchUpRe
   return text === null ? { kind: 'failed', heard } : { kind: 'reply', text, source: null, statusCall, heard }
 }
 
-/** Catches up from the transcript when no fork is available. */
 async function transcriptReply(
   $: EngineInterface,
   owner: Owner,
@@ -928,7 +925,6 @@ async function transcriptReply(
     : { kind: 'reply', text: heard.text, source: transcript, statusCall, heard }
 }
 
-/** Marks the ledger behind, then catches up after a load may have missed turns. */
 async function catchUpNow($: EngineInterface) {
   await commit($, currentOwner(), s =>
     s.presence.ledgerState === 'current' ? { ...s, presence: { ...s.presence, ledgerState: 'behind' } } : s,
@@ -941,6 +937,7 @@ function updateLedger($: EngineInterface): Promise<void> {
   const owner = currentOwner()
   const run = mod.queue.then(async () => {
     if (!isCurrent(owner)) return
+    const sendUnrecordedPrompt = await claudeHerdrPromptSender($)
     await runUpdates({
       ...hostOf($, owner),
       names: CLAUDE_CODE,
@@ -949,6 +946,7 @@ function updateLedger($: EngineInterface): Promise<void> {
       background: statuses => void statuses,
       records: recordsOf($, owner),
       recordedItemsOnly: mod.recordedItemsOnly,
+      ...(sendUnrecordedPrompt ? { sendUnrecordedPrompt } : {}),
     })
     if (isCurrent(owner)) void publishStatus($)
   })
@@ -2761,6 +2759,10 @@ export const register: Register = on => {
       turn: current.turn,
     }))
     sessionState.stopUpdateReply = reply
+    if (await claudeHerdrPromptSender($)) {
+      void updateLedger($)
+      return question
+    }
     const finished = await Promise.race([updateLedger($).then(() => true), $.clock.sleep(9_000).then(() => false)])
     if (!finished) return question
     const after = await read($, SESSION)

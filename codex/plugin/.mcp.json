@@ -15,7 +15,8 @@
         "HERDR_APP_HOME",
         "INBOX_FEED",
         "HERDR_PANE_ID",
-        "HERDR_BIN_PATH"
+        "HERDR_BIN_PATH",
+        "INBOX_HERDR_PROMPT_COMMAND"
       ],
       "default_tools_approval_mode": "approve"
     }

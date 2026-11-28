@@ -1463,6 +1463,11 @@ function taskTreeFromStatus(status) {
 }
 
 // ../hooks/inbox-text.ts
+var AUTO_INBOX_PROMPT_MARK = "\u3010\u81EA\u52D5\u30FBInbox\u3011";
+function isAutoInboxPrompt(text2) {
+  return text2?.startsWith(AUTO_INBOX_PROMPT_MARK) ?? false;
+}
+var hasAutoInboxPrompt = (conversation) => conversation?.split("\n").some((line) => line.startsWith(`Person: ${AUTO_INBOX_PROMPT_MARK}`)) ?? false;
 function surfaceAtStart(host) {
   return host.surface.charAt(0).toUpperCase() + host.surface.slice(1);
 }
@@ -1496,6 +1501,22 @@ function questionNumbers(ledger, promptTurn) {
   for (const [n, item] of batchNumbers(answerableBatch(ledger, promptTurn)))
     if (item.kind === "question") numbers.set(item.id, n);
   return numbers;
+}
+function unrecordedDecisionsText(candidates) {
+  return [
+    "Possibly unrecorded decisions in your last reply:",
+    ...candidates.map(
+      (candidate) => `- ${candidate.kind}: ${JSON.stringify(candidate.ask)} \u2014 reply quote: ${JSON.stringify(candidate.quote)}`
+    ),
+    "Record each candidate that waits on the user with `record`, and ignore the rest."
+  ].join(NL4);
+}
+function unrecordedDecisionsPrompt(candidates) {
+  return [
+    AUTO_INBOX_PROMPT_MARK,
+    unrecordedDecisionsText(candidates),
+    "If none still needs the user, reply with a one-line reason."
+  ].join(NL4);
 }
 var TOLD_NOTHING = { inbox: null, closed: [] };
 
@@ -5150,6 +5171,16 @@ async function runUpdates(host) {
   const hasWork = (s) => s.pending.length > 0 || wantsCatchUp(s);
   const writing = [];
   const writeStatus = (after, call) => host.inOrder(async () => askAndWriteStatus(host, await host.read(), call, after.presence.turnsApplied));
+  const sendUnrecorded = async (after, fromAutomaticPrompt) => {
+    const candidates = after.ledger.unrecordedDecisions;
+    if (fromAutomaticPrompt || candidates.length === 0 || !host.sendUnrecordedPrompt) return;
+    if (!await host.sendUnrecordedPrompt(after, unrecordedDecisionsPrompt(candidates))) return;
+    const sent = new Set(candidates.map((candidate) => JSON.stringify(candidate)));
+    await host.update((current) => {
+      const remaining = current.ledger.unrecordedDecisions.filter((candidate) => !sent.has(JSON.stringify(candidate)));
+      return remaining.length === current.ledger.unrecordedDecisions.length ? current : { ...current, ledger: { ...current.ledger, unrecordedDecisions: remaining } };
+    });
+  };
   const followUp = (run2) => {
     const settled = run2.catch(() => void 0);
     if (host.background) host.background(settled);
@@ -5174,6 +5205,11 @@ async function runUpdates(host) {
               const noted = (x) => reply.heard ? withCall(x, CATCH_UP_CALL, reply.heard, parsed2 !== null, at) : x;
               const after2 = await host.update((x) => appliedCatchUp(noted(x), s, parsed2, at));
               if (!parsed2) return "stop";
+              const exchange = reply.kind === "reply" ? reply.statusCall?.exchange : void 0;
+              await sendUnrecorded(
+                after2,
+                exchange?.kind === "catch-up" && hasAutoInboxPrompt(exchange.conversation) || s.pending.some(({ ex }) => isAutoInboxPrompt(ex.person))
+              );
               if (reply.kind === "reply" && reply.statusCall) followUp(writeStatus(after2, reply.statusCall));
               continue;
             }
@@ -5197,6 +5233,7 @@ async function runUpdates(host) {
               isApplied = parsed !== null;
               return applied(x, parsed, at, promptAt);
             });
+            if (isApplied) await sendUnrecorded(after, isAutoInboxPrompt(next.ex.person));
             if (isApplied)
               followUp(writeStatus(after, { exchange: { kind: "reply", exchange: next.ex }, ask: host.ask }));
             if (after.pending[0]?.failed && !next.failed) return "stop";
@@ -5772,6 +5809,15 @@ async function readRollout(path, cwd, currentTurnId) {
   }
 }
 
+// ../hooks/herdr-prompt.ts
+var HERDR_PROMPT_COMMAND = "INBOX_HERDR_PROMPT_COMMAND";
+var HERDR_PROMPT_TIMEOUT_MS = 5e3;
+async function runHerdrPromptIfEmpty(run2, command, pane, text2) {
+  if (!command?.trim() || !pane?.trim()) return false;
+  const result = await run2([command.trim(), pane.trim(), text2], { cwd: "/", timeoutMs: HERDR_PROMPT_TIMEOUT_MS });
+  return result.code === 0;
+}
+
 // src/update.ts
 var MODEL = "gpt-6-luna";
 var TIMEOUT_MS = 12e4;
@@ -5934,7 +5980,10 @@ var runUpdates2 = (dir, sessionId, ask, now, optionsOrOnWrite = {}, positionalRe
     onWrite,
     records,
     recordedItemsOnly = false,
-    readPersonInstructions = () => readInboxInstructions(process.env)
+    readPersonInstructions = () => readInboxInstructions(process.env),
+    herdrPane,
+    herdrPromptCommand,
+    herdrRun
   } = options;
   const store = codexStore(dir, sessionId, now, onWrite);
   return runUpdates({
@@ -5945,6 +5994,9 @@ var runUpdates2 = (dir, sessionId, ask, now, optionsOrOnWrite = {}, positionalRe
     inOrder: inOrderFor(dir, sessionId),
     records,
     recordedItemsOnly,
+    ...herdrPane && herdrPromptCommand && herdrRun ? {
+      sendUnrecordedPrompt: (_s, text2) => runHerdrPromptIfEmpty(herdrRun, herdrPromptCommand, herdrPane, text2)
+    } : {},
     catchUp: async (s) => {
       const isMoved = await withCurrentRollout(s) !== s;
       const path = isMoved ? (await store.update(withCurrentRollout)).transcriptPath : s.transcriptPath;
@@ -5979,7 +6031,10 @@ async function main() {
     await runUpdates2(dir, sessionId, ask, Date.now, {
       onWrite,
       records,
-      recordedItemsOnly: isRecordedItemsOnly(process.env[RECORDED_ITEMS_ONLY])
+      recordedItemsOnly: isRecordedItemsOnly(process.env[RECORDED_ITEMS_ONLY]),
+      herdrPane: process.env.HERDR_PANE_ID,
+      herdrPromptCommand: process.env[HERDR_PROMPT_COMMAND],
+      herdrRun: run
     });
 }
 main().catch(() => process.exit(0));
