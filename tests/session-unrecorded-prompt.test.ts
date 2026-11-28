@@ -74,21 +74,21 @@ test('a turn started by the exact marked prompt never sends candidates back as a
   expect((await host.read()).ledger.unrecordedDecisions).toEqual(UNRECORDED_CANDIDATES)
 })
 
-test('catch-up does not resend candidates when its transcript includes an automated prompt', async () => {
-  const host = await candidateTurn()
-  await host.update(s => ({ ...s, pending: [], presence: { ...s.presence, ledgerState: 'behind' } }))
-  const conversation = `Person: ${AUTO_INBOX_PROMPT_MARK}\nAgent: We should choose Redis.`
+test('catch-up sends candidates when a person starts a turn after an earlier automated prompt', async () => {
+  const host = await candidateTurn(`${AUTO_INBOX_PROMPT_MARK} earlier reminder`)
+  await host.update(s => ({ ...s, presence: { ...s.presence, ledgerState: 'behind' } }))
+  const conversation = `Person: ${AUTO_INBOX_PROMPT_MARK}\nAgent: Earlier reminder.\nPerson: go\nAgent: We should choose Redis.`
   const reply = await askOverConversation(host, CLAUDE_CODE, await host.read(), '', conversation)
-  let sends = 0
+  const sent: string[] = []
   await runUpdates({
     ...host,
     catchUp: async () => reply,
     recordedItemsOnly: true,
     background: () => {},
-    sendUnrecordedPrompt: async () => (sends++, true),
+    sendUnrecordedPrompt: async (_s, text) => (sent.push(text), true),
   })
-  expect(sends).toBe(0)
-  expect((await host.read()).ledger.unrecordedDecisions).toEqual(UNRECORDED_CANDIDATES)
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toContain('Which cache?')
 })
 
 test('the loop guard matches only the exact mark at the start of a prompt', () => {

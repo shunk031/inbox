@@ -3331,8 +3331,8 @@ var AUTO_INBOX_PROMPT_MARK = "\u3010\u81EA\u52D5\u30FBInbox\u3011";
 function isAutoInboxPrompt(text) {
   return text?.startsWith(AUTO_INBOX_PROMPT_MARK) ?? false;
 }
-var hasAutoInboxPrompt = (conversation) => conversation?.split(`
-`).some((line) => line.startsWith(`Person: ${AUTO_INBOX_PROMPT_MARK}`)) ?? false;
+var latestPersonIsAutoInboxPrompt = (transcript) => transcript?.slice(transcript.lastIndexOf(`
+Person: `) + 1).startsWith(`Person: ${AUTO_INBOX_PROMPT_MARK}`) ?? false;
 function surfaceAtStart(host) {
   return host.surface.charAt(0).toUpperCase() + host.surface.slice(1);
 }
@@ -13187,7 +13187,7 @@ async function runUpdates(host) {
               if (!parsed)
                 return "stop";
               const exchange = reply.kind === "reply" ? reply.statusCall?.exchange : undefined;
-              await sendUnrecorded(after, exchange?.kind === "catch-up" && hasAutoInboxPrompt(exchange.conversation) || s.pending.some(({ ex }) => isAutoInboxPrompt(ex.person)));
+              await sendUnrecorded(after, exchange?.kind === "catch-up" && latestPersonIsAutoInboxPrompt(exchange.conversation));
               if (reply.kind === "reply" && reply.statusCall)
                 followUp(writeStatus(after, reply.statusCall));
               continue;

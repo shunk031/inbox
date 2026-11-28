@@ -3,7 +3,7 @@ import type { Update } from './reply-parse'
 import { isPersonsAnswer } from './ledger-update'
 import { systemText, buildPrompt } from './ledger-prompt'
 import { transcriptCatchUpPrompt } from './catch-up-text'
-import { hasAutoInboxPrompt, isAutoInboxPrompt, unrecordedDecisionsPrompt } from './inbox-text'
+import { isAutoInboxPrompt, latestPersonIsAutoInboxPrompt, unrecordedDecisionsPrompt } from './inbox-text'
 import type { Host } from './model-text'
 import type { GhRun, PrShared } from './pr-fetch'
 import type { Effect } from './press-reducer'
@@ -315,8 +315,7 @@ export async function runUpdates<S extends Session>(host: UpdateHost<S>): Promis
               const exchange = reply.kind === 'reply' ? reply.statusCall?.exchange : undefined
               await sendUnrecorded(
                 after,
-                (exchange?.kind === 'catch-up' && hasAutoInboxPrompt(exchange.conversation)) ||
-                  s.pending.some(({ ex }) => isAutoInboxPrompt(ex.person)),
+                exchange?.kind === 'catch-up' && latestPersonIsAutoInboxPrompt(exchange.conversation),
               )
               if (reply.kind === 'reply' && reply.statusCall) followUp(writeStatus(after, reply.statusCall))
               continue
