@@ -2,7 +2,7 @@ import type { SessionMessage } from 'claude-code'
 import type { Stop } from '../types'
 import { dialogActivity, dialogQuestions, toolActivity } from './catch-up-text'
 import type { DialogOutcome } from './catch-up-text'
-import { flattenConversation, latestPersonText } from './conversation'
+import { flattenConversation } from './conversation'
 import type { Turn } from './conversation'
 import { clip } from './text'
 
@@ -112,9 +112,9 @@ export function turnBoxText(input: Record<string, unknown>): string | null {
 /** The mod's conversation as turns. A shell or slash command row is already its line, so it is not cut. */
 function transcriptTurns(messages: SessionMessage[]): Turn[] {
   return messages.map((m): Turn => {
-    const text = m.role === 'user' ? m.text : m.text.trim()
+    const text = m.text.trim()
     if (m.role === 'user') {
-      const row = readCommandRow(text.trim())
+      const row = readCommandRow(text)
       if (!row) return { role: 'person', text, activity: [] }
 
       return { role: 'person', text: commandRowLine(row) ?? '', activity: [], isVerbatim: true }
@@ -132,12 +132,8 @@ function transcriptTurns(messages: SessionMessage[]): Turn[] {
   })
 }
 
-export function transcriptAndLatestPerson(messages: SessionMessage[]) {
-  const turns = transcriptTurns(messages)
-  return {
-    transcript: flattenConversation(turns),
-    latestPerson: latestPersonText(turns),
-  }
+export function transcriptText(messages: SessionMessage[]): string {
+  return flattenConversation(transcriptTurns(messages))
 }
 
 type CommandRow =

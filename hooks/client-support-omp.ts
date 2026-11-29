@@ -22,7 +22,6 @@ export const OMP_SUPPORT: ClientSupport['support'] = {
   'meta-active-items': { kind: 'full' },
   'meta-default-feed': { kind: 'full' },
   'untracked-work-warning': { kind: 'full' },
-  'unrecorded-prompt': { kind: 'full' },
   'prs-empty-hint': { kind: 'full' },
   'gh-signed-out-notice': { kind: 'full' },
   'link-open-rule': { kind: 'full' },
@@ -140,8 +139,7 @@ export const OMP_SUPPORT: ClientSupport['support'] = {
     reason: 'omp keeps finished Timeline roots inline while the terminal look ships the fold first.',
   },
   'stop-question-guard': {
-    kind: 'different',
-    reason:
-      'omp delivers detected decisions in the next prompt because its agent_end handler cannot return feedback to the ended turn.',
+    kind: 'unsupported',
+    reason: 'This guard runs in the Claude Code mod Stop hook; omp uses a separate hook host.',
   },
 }

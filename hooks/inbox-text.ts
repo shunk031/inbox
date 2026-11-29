@@ -16,12 +16,6 @@ function taskFactLine(task: TaskTree[number], facts: TaskTextFacts): string {
 export const START_TITLE =
   'inbox: where this session stands, as of the last reply. An "inbox:" text beside a later prompt replaces this.'
 
-export const AUTO_INBOX_PROMPT_MARK = '【自動・Inbox】'
-
-export function isAutoInboxPrompt(text: string | null): boolean {
-  return text?.startsWith(AUTO_INBOX_PROMPT_MARK) ?? false
-}
-
 function surfaceAtStart(host: Host): string {
   return host.surface.charAt(0).toUpperCase() + host.surface.slice(1)
 }
@@ -264,30 +258,18 @@ export function inboxText(
     for (const f of findings) out.push(findingLine(f))
   }
   if (ledger.unrecordedDecisions.length > 0) {
-    out.push(unrecordedDecisionsText(ledger.unrecordedDecisions))
+    out.push(
+      'Possibly unrecorded decisions in your last reply:',
+      ...ledger.unrecordedDecisions.map(
+        candidate =>
+          `- ${candidate.kind}: ${JSON.stringify(candidate.ask)} — reply quote: ${JSON.stringify(candidate.quote)}`,
+      ),
+      'Record each candidate that waits on the user with `record`, and ignore the rest.',
+    )
   }
   out.push(isOpen ? `The user has ${host.surface} open beside the conversation.` : `${surfaceAtStart(host)} is closed.`)
 
   return out.join(NL)
-}
-
-export function unrecordedDecisionsText(candidates: Ledger['unrecordedDecisions']): string {
-  return [
-    'Possibly unrecorded decisions in your last reply:',
-    ...candidates.map(
-      candidate =>
-        `- ${candidate.kind}: ${JSON.stringify(candidate.ask)} — reply quote: ${JSON.stringify(candidate.quote)}`,
-    ),
-    'Record each candidate that waits on the user with `record`, and ignore the rest.',
-  ].join(NL)
-}
-
-export function unrecordedDecisionsPrompt(candidates: Ledger['unrecordedDecisions']): string {
-  return [
-    AUTO_INBOX_PROMPT_MARK,
-    unrecordedDecisionsText(candidates),
-    'If none still needs the user, reply with a one-line reason.',
-  ].join(NL)
 }
 
 export function closedText(closed: Closed[]): string | null {

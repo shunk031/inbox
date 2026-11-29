@@ -22,7 +22,6 @@ export const CLAUDE_CODE_SUPPORT: ClientSupport['support'] = {
   'meta-active-items': { kind: 'full' },
   'meta-default-feed': { kind: 'full' },
   'untracked-work-warning': { kind: 'full' },
-  'unrecorded-prompt': { kind: 'full' },
   'prs-empty-hint': { kind: 'full' },
   'gh-signed-out-notice': { kind: 'full' },
   'link-open-rule': { kind: 'full' },
