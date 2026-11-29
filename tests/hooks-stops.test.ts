@@ -138,6 +138,17 @@ test('Stop allows a reply with no question marker', async ($, on) => {
   expect(ordinary).not.toHaveProperty('block')
 })
 
+test('Stop does not invoke the ledger model or block unrecorded decisions in recorded-only mode', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  const prompts: string[] = []
+  world($, on, prompts, { INBOX_RECORDED_ITEMS_ONLY: '1' })
+  await $.session.start({ cwd: '/tmp/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'go', turnId: 'recorded-only-stop' })
+  const result = await $.classic.Stop({ last_assistant_message: 'Should we merge this now?' } as never)
+  expect(result).not.toHaveProperty('block')
+  expect(prompts).toEqual([])
+})
+
 test('a delayed Resume refusal belongs only to the stop and conversation that sent it', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   world($, on, [])
