@@ -12,6 +12,10 @@ const MESSAGE_MAX = 6000
  */
 export type Turn = { role: 'person' | 'agent'; text: string; activity: string[]; isVerbatim?: true }
 
+export const latestPersonText = (turns: Turn[]): string =>
+  turns.findLast(turn => turn.role === 'person' && !!turn.text.trim() && !turn.text.trim().startsWith('inbox:'))
+    ?.text ?? ''
+
 /**
  * The conversation as lines, oldest first, ending with the newest that fit. A person's text that starts with
  * "inbox:" is the inbox's own note to the agent, so it is left out. When older lines do not fit, a line says so.

@@ -32,12 +32,14 @@ import { mod } from './mod-state'
 import { sessionView } from './session-view'
 import { SETTLED_MS } from './timing'
 
+export { default as p } from './herdr-prompt'
+
 /** The drawn conversation, as a report reads it when its turn comes. `root` is the folder its opens resolve against. */
 type DrawnForHerdr = { id: string; root: string; session: Session; dialogs: readonly Dialog[]; isUnread: boolean }
 
 /**
- * The engine calls the mod's Herdr code needs. `env` reads `HERDR_PANE_ID`, `HC_TERMINAL_ID`, `HERDR_APP_HOME` and
- * `HOME`, in that order, because the engine takes only a literal name. `stat` follows a link and says whether the
+ * The engine calls the mod's Herdr code needs. `env` reads `HERDR_PANE_ID`, `HC_TERMINAL_ID`, `HERDR_APP_HOME`, `HOME`
+ * and `INBOX_HERDR_PROMPT_COMMAND`, in that order, because the engine takes only a literal name. `stat` follows a link and says whether the
  * path is one. `spawn` streams a command's output, and the stream's `return` ends the command. `pluginRoot` is the
  * mod's install folder, which holds the Herdr mod at `herdr/mod/inbox`.
  */

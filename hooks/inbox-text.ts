@@ -16,6 +16,12 @@ function taskFactLine(task: TaskTree[number], facts: TaskTextFacts): string {
 export const START_TITLE =
   'inbox: where this session stands, as of the last reply. An "inbox:" text beside a later prompt replaces this.'
 
+export const AUTO_INBOX_PROMPT_MARK = '【自動・Inbox】'
+
+export function isAutoInboxPrompt(text: string | null): boolean {
+  return text?.startsWith(AUTO_INBOX_PROMPT_MARK) ?? false
+}
+
 function surfaceAtStart(host: Host): string {
   return host.surface.charAt(0).toUpperCase() + host.surface.slice(1)
 }
@@ -273,6 +279,14 @@ export function unrecordedDecisionsText(candidates: Ledger['unrecordedDecisions'
         `- ${candidate.kind}: ${JSON.stringify(candidate.ask)} — reply quote: ${JSON.stringify(candidate.quote)}`,
     ),
     'Record each candidate that waits on the user with `record`, and ignore the rest.',
+  ].join(NL)
+}
+
+export function unrecordedDecisionsPrompt(candidates: Ledger['unrecordedDecisions']): string {
+  return [
+    AUTO_INBOX_PROMPT_MARK,
+    unrecordedDecisionsText(candidates),
+    'If none still needs the user, reply with a one-line reason.',
   ].join(NL)
 }
 

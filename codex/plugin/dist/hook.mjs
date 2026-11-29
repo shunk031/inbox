@@ -843,6 +843,7 @@ function taskFactLine(task, facts) {
   return `- ${task.id} | ${row?.status ?? task.status} | ${task.title}${row?.report ? ` | ${row.report}` : ""}`;
 }
 var START_TITLE = 'inbox: where this session stands, as of the last reply. An "inbox:" text beside a later prompt replaces this.';
+var AUTO_INBOX_PROMPT_MARK = "\u3010\u81EA\u52D5\u30FBInbox\u3011";
 function surfaceAtStart(host) {
   return host.surface.charAt(0).toUpperCase() + host.surface.slice(1);
 }
@@ -3810,6 +3811,8 @@ ${host.intro}
 
 Write the text of questions and tasks in the language the person writes to you in.
 
+A prompt that starts exactly with ${AUTO_INBOX_PROMPT_MARK} is an automated Inbox reminder, not the person's answer or approval. Do not treat it as either.
+
 When a choice can be inferred from the work or is easy to undo, make it and say what you chose. When you ask the user to decide something, say which option you recommend and why, in one clause ("I'd go with B: it keeps the old API"). If you cannot recommend one, say what would decide it.
 
 Before you hand the user a step, take it yourself when your tools reach it, such as running a command, reloading or checking a page, or reading a log. When the step changes something other people see, such as merging, releasing or messaging someone, ask for their OK as a question and take the step when they say yes. Record a task only for a step your tools cannot reach, and say in your reply why you cannot take it.
@@ -4727,7 +4730,10 @@ async function subagentTaskName(path) {
 var isText = (v) => typeof v === "string";
 var record = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : {};
 var textOf2 = (v) => isText(v) ? v : "";
-var contentText = (content) => (Array.isArray(content) ? content : []).map((part) => textOf2(record(part).text)).filter(Boolean).join("\n").trim();
+var contentText = (content, trim = true) => {
+  const text2 = (Array.isArray(content) ? content : []).map((part) => textOf2(record(part).text)).filter(Boolean).join("\n");
+  return trim ? text2.trim() : text2;
+};
 var jsonRecord = (raw) => {
   try {
     return record(JSON.parse(textOf2(raw)));
@@ -4740,6 +4746,7 @@ var jsonRecord = (raw) => {
 var NL4 = "\n";
 var TRANSCRIPT_MAX = 8e4;
 var MESSAGE_MAX = 6e3;
+var latestPersonText = (turns) => turns.findLast((turn) => turn.role === "person" && !!turn.text.trim() && !turn.text.trim().startsWith("inbox:"))?.text ?? "";
 function flattenConversation(turns) {
   const lines = [];
   for (const turn of turns) {
@@ -5078,11 +5085,11 @@ function turnsOf(rows, cwd) {
   for (const row of rows) {
     const p = record(row.payload);
     const item = record(p.item);
-    if (isItem(row, "UserMessage")) person(contentText(item.content));
+    if (isItem(row, "UserMessage")) person(contentText(item.content, false));
     else if (isItem(row, "AgentMessage")) turns.push({ role: "agent", text: contentText(item.content), activity: [] });
     else if (isItem(row, "CommandExecution")) act(shellLines(commandText(item.command)));
     else if (row.type === "response_item") {
-      if (p.type === "message" && !hasMessageRows && p.role === "user") person(contentText(p.content));
+      if (p.type === "message" && !hasMessageRows && p.role === "user") person(contentText(p.content, false));
       else if (p.type === "message" && !hasMessageRows && p.role === "assistant")
         turns.push({ role: "agent", text: contentText(p.content), activity: [] });
       else act(callLines(p, hasCommandRows, cwd));
@@ -5129,7 +5136,12 @@ function turnRowsOf(lines, isWindow) {
 function rolloutOfLines(lines, cwd, currentTurnId) {
   const turns = rolloutTurns(lines, cwd);
   const earlier = turns.filter((t) => t.id !== currentTurnId && (t.isComplete || t.turns.some((x) => x.role === "person")));
-  return { conversation: flattenConversation(turns.flatMap((t) => t.turns)), earlierTurns: earlier.length };
+  const conversation = turns.flatMap((t) => t.turns);
+  return {
+    conversation: flattenConversation(conversation),
+    latestPerson: latestPersonText(conversation),
+    earlierTurns: earlier.length
+  };
 }
 
 // src/transcript.ts

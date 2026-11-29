@@ -14,6 +14,7 @@ import type { EnvelopeSource } from '../hooks/herdr'
 import { publishSession } from '../hooks/herdr-app'
 import type { PublishFiles } from '../hooks/herdr-app'
 import { emptySession } from '../hooks/session-files'
+import { HERDR_PROMPT_TIMEOUT_MS, runHerdrPromptIfEmpty } from '../hooks/herdr-prompt'
 
 const SOURCE: EnvelopeSource = { host: 'codex', agent: 'Codex', sessionId: 's1', terminal: 't1', writtenAt: 5 }
 
@@ -24,6 +25,20 @@ const PRESS = {
   press: { action: 'answer', id: 'q3', option: 'Yes' },
   holds: { replies: { q2: 4 }, discarded: { q1: 3 }, shownSince: 0 },
 }
+
+test('the guarded sender is timed, off by default and skips an occupied pane', async () => {
+  const calls: { args: string[]; timeoutMs: number }[] = []
+  const run: Run = async (args, options) => {
+    calls.push({ args, timeoutMs: options.timeoutMs })
+    return { code: calls.length === 1 ? 0 : 1, stdout: '', stderr: '' }
+  }
+  const text = '【自動・Inbox】\nreview'
+  expect(await runHerdrPromptIfEmpty(run, '/configured/guarded-sender', 'w1:p2', text)).toBe(true)
+  expect(calls[0]).toEqual({ args: ['/configured/guarded-sender', 'w1:p2', text], timeoutMs: HERDR_PROMPT_TIMEOUT_MS })
+  const off = await runHerdrPromptIfEmpty(run, null, 'w1:p2', 'prompt')
+  const occupied = await runHerdrPromptIfEmpty(run, '/configured/guarded-sender', 'w1:p2', 'prompt')
+  expect([off, occupied, calls.length]).toEqual([false, false, 2])
+})
 
 describe('taskOwnerInHerdr', () => {
   test('reads the named agent status and treats unknown or failed lookups as absent', async () => {

@@ -5,8 +5,10 @@ import { test } from 'node:test'
 import { zstdCompressSync } from 'node:zlib'
 
 import { bytesBefore, firstBytes } from '../src/rollout-file'
+import { rolloutOfLines } from '../src/rollout-turns'
 import { newestTurnEvent, readRollout, rolloutFor, turnIn, withCurrentRollout } from '../src/transcript'
 import { movedRollout, ROLLOUT_FIXTURE, rolloutAt, tempDir } from './helpers'
+import { AUTO_INBOX_PROMPT_MARK } from '../../hooks/inbox-text'
 
 const rows = (...list: unknown[]) => list.map(row => (typeof row === 'string' ? row : JSON.stringify(row))).join('\n')
 
@@ -30,7 +32,7 @@ function rolloutOf(text: string, ext = 'jsonl'): string {
   return path
 }
 
-test('the fixture rollout reads as the conversation, with no injected context, environment rows or compaction', async () => {
+test('the fixture reads as conversation and keeps raw latest Person text', async () => {
   const rollout = await readRollout(ROLLOUT_FIXTURE, '/repo', undefined)
 
   assert.equal(
@@ -63,6 +65,8 @@ test('the fixture rollout reads as the conversation, with no injected context, e
       'Agent: SYNTHETIC: add tests.',
     ].join('\n'),
   )
+  const row = `{"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"UserMessage","content":[{"type":"text","text":" ${AUTO_INBOX_PROMPT_MARK}"}]}}}`
+  assert.equal(rolloutOfLines([row], '/repo', undefined).latestPerson, ` ${AUTO_INBOX_PROMPT_MARK}`)
 })
 
 test('earlier turns are the finished turns and the turns with a person message, other than the turn a hook runs in', async () => {

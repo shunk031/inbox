@@ -17,7 +17,7 @@ import { hookDeps, input, tempDir } from './helpers'
 test('the Codex MCP server receives feed and Herdr identity variables', () => {
   const config = JSON.parse(readFileSync(new URL('../plugin/.mcp.json', import.meta.url), 'utf8'))
   const envVars = config.mcpServers.inbox.env_vars as string[]
-  for (const name of ['INBOX_FEED', 'HERDR_PANE_ID', 'HERDR_BIN_PATH']) {
+  for (const name of ['INBOX_FEED', 'HERDR_PANE_ID', 'HERDR_BIN_PATH', 'INBOX_HERDR_PROMPT_COMMAND']) {
     assert.ok(envVars.includes(name), `${name} must be forwarded to the Codex MCP server`)
   }
 })

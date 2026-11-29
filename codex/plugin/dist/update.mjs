@@ -1445,6 +1445,10 @@ function taskTreeFromStatus(status) {
 }
 
 // ../hooks/inbox-text.ts
+var AUTO_INBOX_PROMPT_MARK = "\u3010\u81EA\u52D5\u30FBInbox\u3011";
+function isAutoInboxPrompt(text2) {
+  return text2?.startsWith(AUTO_INBOX_PROMPT_MARK) ?? false;
+}
 function surfaceAtStart(host) {
   return host.surface.charAt(0).toUpperCase() + host.surface.slice(1);
 }
@@ -1478,6 +1482,22 @@ function questionNumbers(ledger, promptTurn) {
   for (const [n, item] of batchNumbers(answerableBatch(ledger, promptTurn)))
     if (item.kind === "question") numbers.set(item.id, n);
   return numbers;
+}
+function unrecordedDecisionsText(candidates) {
+  return [
+    "Possibly unrecorded decisions in your last reply:",
+    ...candidates.map(
+      (candidate) => `- ${candidate.kind}: ${JSON.stringify(candidate.ask)} \u2014 reply quote: ${JSON.stringify(candidate.quote)}`
+    ),
+    "Record each candidate that waits on the user with `record`, and ignore the rest."
+  ].join(NL4);
+}
+function unrecordedDecisionsPrompt(candidates) {
+  return [
+    AUTO_INBOX_PROMPT_MARK,
+    unrecordedDecisionsText(candidates),
+    "If none still needs the user, reply with a one-line reason."
+  ].join(NL4);
 }
 var TOLD_NOTHING = { inbox: null, closed: [] };
 
@@ -5152,7 +5172,7 @@ var RECORDED_ITEMS_ONLY = "INBOX_RECORDED_ITEMS_ONLY";
 function isRecordedItemsOnly(value) {
   return value === "1" || value === "true";
 }
-async function askOverConversation(host, names, s, screen, conversation) {
+async function askOverConversation(host, names, s, screen, conversation, latestPerson = null) {
   if (!conversation) return { kind: "unreadable" };
   const prompt = transcriptCatchUpPrompt(s.ledger, screen, conversation);
   const instructions = await host.readPersonInstructions();
@@ -5162,7 +5182,8 @@ async function askOverConversation(host, names, s, screen, conversation) {
     text: heard.text,
     source: conversation,
     statusCall: { exchange: { kind: "catch-up", conversation }, ask: host.ask },
-    heard
+    heard,
+    fromAutomaticPrompt: isAutoInboxPrompt(latestPerson)
   };
 }
 async function runUpdates(host) {
@@ -5172,6 +5193,16 @@ async function runUpdates(host) {
   const hasWork = (s) => s.pending.length > 0 || wantsCatchUp(s);
   const writing = [];
   const writeStatus = (after, call) => host.inOrder(async () => askAndWriteStatus(host, await host.read(), call, after.presence.turnsApplied));
+  const sendUnrecorded = async (after, fromAutomaticPrompt) => {
+    const candidates = after.ledger.unrecordedDecisions;
+    if (fromAutomaticPrompt || candidates.length === 0 || !host.sendUnrecordedPrompt) return;
+    if (!await host.sendUnrecordedPrompt(after, unrecordedDecisionsPrompt(candidates))) return;
+    const sent = new Set(candidates.map((candidate) => JSON.stringify(candidate)));
+    await host.update((current) => {
+      const remaining = current.ledger.unrecordedDecisions.filter((candidate) => !sent.has(JSON.stringify(candidate)));
+      return remaining.length === current.ledger.unrecordedDecisions.length ? current : { ...current, ledger: { ...current.ledger, unrecordedDecisions: remaining } };
+    });
+  };
   const followUp = (run2) => {
     const settled = run2.catch(() => void 0);
     if (host.background) host.background(settled);
@@ -5196,6 +5227,7 @@ async function runUpdates(host) {
               const noted = (x) => reply.heard ? withCall(x, CATCH_UP_CALL, reply.heard, parsed2 !== null, at) : x;
               const after2 = await host.update((x) => appliedCatchUp(noted(x), s, parsed2, at));
               if (!parsed2) return "stop";
+              await sendUnrecorded(after2, reply.kind === "reply" && reply.fromAutomaticPrompt === true);
               if (reply.kind === "reply" && reply.statusCall) followUp(writeStatus(after2, reply.statusCall));
               continue;
             }
@@ -5219,6 +5251,7 @@ async function runUpdates(host) {
               isApplied = parsed !== null;
               return applied(x, parsed, at, promptAt);
             });
+            if (isApplied) await sendUnrecorded(after, isAutoInboxPrompt(next.ex.person));
             if (isApplied)
               followUp(writeStatus(after, { exchange: { kind: "reply", exchange: next.ex }, ask: host.ask }));
             if (after.pending[0]?.failed && !next.failed) return "stop";
@@ -5391,7 +5424,10 @@ function isExecMeta(meta) {
 var isText = (v) => typeof v === "string";
 var record = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : {};
 var textOf = (v) => isText(v) ? v : "";
-var contentText = (content) => (Array.isArray(content) ? content : []).map((part) => textOf(record(part).text)).filter(Boolean).join("\n").trim();
+var contentText = (content, trim = true) => {
+  const text2 = (Array.isArray(content) ? content : []).map((part) => textOf(record(part).text)).filter(Boolean).join("\n");
+  return trim ? text2.trim() : text2;
+};
 var jsonRecord = (raw) => {
   try {
     return record(JSON.parse(textOf(raw)));
@@ -5404,6 +5440,7 @@ var jsonRecord = (raw) => {
 var NL5 = "\n";
 var TRANSCRIPT_MAX = 8e4;
 var MESSAGE_MAX = 6e3;
+var latestPersonText = (turns) => turns.findLast((turn) => turn.role === "person" && !!turn.text.trim() && !turn.text.trim().startsWith("inbox:"))?.text ?? "";
 function flattenConversation(turns) {
   const lines = [];
   for (const turn of turns) {
@@ -5655,11 +5692,11 @@ function turnsOf(rows, cwd) {
   for (const row of rows) {
     const p = record(row.payload);
     const item = record(p.item);
-    if (isItem(row, "UserMessage")) person(contentText(item.content));
+    if (isItem(row, "UserMessage")) person(contentText(item.content, false));
     else if (isItem(row, "AgentMessage")) turns.push({ role: "agent", text: contentText(item.content), activity: [] });
     else if (isItem(row, "CommandExecution")) act(shellLines(commandText2(item.command)));
     else if (row.type === "response_item") {
-      if (p.type === "message" && !hasMessageRows && p.role === "user") person(contentText(p.content));
+      if (p.type === "message" && !hasMessageRows && p.role === "user") person(contentText(p.content, false));
       else if (p.type === "message" && !hasMessageRows && p.role === "assistant")
         turns.push({ role: "agent", text: contentText(p.content), activity: [] });
       else act(callLines(p, hasCommandRows, cwd));
@@ -5691,7 +5728,12 @@ function rolloutTurns(lines, cwd) {
 function rolloutOfLines(lines, cwd, currentTurnId) {
   const turns = rolloutTurns(lines, cwd);
   const earlier = turns.filter((t) => t.id !== currentTurnId && (t.isComplete || t.turns.some((x) => x.role === "person")));
-  return { conversation: flattenConversation(turns.flatMap((t) => t.turns)), earlierTurns: earlier.length };
+  const conversation = turns.flatMap((t) => t.turns);
+  return {
+    conversation: flattenConversation(conversation),
+    latestPerson: latestPersonText(conversation),
+    earlierTurns: earlier.length
+  };
 }
 
 // src/transcript.ts
@@ -5792,6 +5834,16 @@ async function readRollout(path, cwd, currentTurnId) {
   } catch {
     return null;
   }
+}
+
+// ../hooks/herdr-prompt.ts
+var HERDR_PROMPT_COMMAND = "INBOX_HERDR_PROMPT_COMMAND";
+var HERDR_PROMPT_TIMEOUT_MS = 5e3;
+async function runHerdrPromptIfEmpty(run2, command, pane, text2) {
+  if (!command?.trim() || !pane?.trim()) return Promise.resolve(false);
+  return run2([command.trim(), pane.trim(), text2], { cwd: "/", timeoutMs: HERDR_PROMPT_TIMEOUT_MS }).then(
+    (result) => result.code === 0
+  );
 }
 
 // src/update.ts
@@ -5956,7 +6008,10 @@ var runUpdates2 = (dir, sessionId, ask, now, optionsOrOnWrite = {}, positionalRe
     onWrite,
     records,
     recordedItemsOnly = false,
-    readPersonInstructions = () => readInboxInstructions(process.env)
+    readPersonInstructions = () => readInboxInstructions(process.env),
+    herdrPane,
+    herdrPromptCommand,
+    herdrRun
   } = options;
   const store = codexStore(dir, sessionId, now, onWrite);
   return runUpdates({
@@ -5967,15 +6022,20 @@ var runUpdates2 = (dir, sessionId, ask, now, optionsOrOnWrite = {}, positionalRe
     inOrder: inOrderFor(dir, sessionId),
     records,
     recordedItemsOnly,
+    ...herdrPane && herdrPromptCommand && herdrRun ? {
+      sendUnrecordedPrompt: (_s, text2) => runHerdrPromptIfEmpty(herdrRun, herdrPromptCommand, herdrPane, text2)
+    } : {},
     catchUp: async (s) => {
       const isMoved = await withCurrentRollout(s) !== s;
       const path = isMoved ? (await store.update(withCurrentRollout)).transcriptPath : s.transcriptPath;
+      const rollout = await readRollout(path, s.root);
       return askOverConversation(
         { ask, now: store.now, readPersonInstructions },
         CODEX,
         s,
         screenText(CODEX, isTabOpen(s, now()), screenTabOf(s.shownTab)),
-        (await readRollout(path, s.root))?.conversation ?? null
+        rollout?.conversation ?? null,
+        rollout?.latestPerson ?? null
       );
     }
   });
@@ -6001,7 +6061,10 @@ async function main() {
     await runUpdates2(dir, sessionId, ask, Date.now, {
       onWrite,
       records,
-      recordedItemsOnly: isRecordedItemsOnly(process.env[RECORDED_ITEMS_ONLY])
+      recordedItemsOnly: isRecordedItemsOnly(process.env[RECORDED_ITEMS_ONLY]),
+      herdrPane: process.env.HERDR_PANE_ID,
+      herdrPromptCommand: process.env[HERDR_PROMPT_COMMAND],
+      herdrRun: run
     });
 }
 main().catch(() => process.exit(0));

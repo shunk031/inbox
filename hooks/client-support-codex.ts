@@ -41,6 +41,7 @@ export const CODEX_SUPPORT: ClientSupport['support'] = {
   'meta-active-items': { kind: 'full' },
   'meta-default-feed': { kind: 'full' },
   'untracked-work-warning': { kind: 'full' },
+  'unrecorded-prompt': { kind: 'full' },
   'prs-empty-hint': {
     kind: 'different',
     reason: 'The Codex app calls a conversation a chat, so its hint says chat where the mod says session.',
