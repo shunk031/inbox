@@ -1,12 +1,8 @@
-import { AUTO_INBOX_PROMPT_MARK } from './inbox-text'
-
 export function guidanceText(host: Host): string {
   return `# Inbox
 ${host.intro}
 
 Write the text of questions and tasks in the language the person writes to you in.
-
-A prompt that starts exactly with ${AUTO_INBOX_PROMPT_MARK} is an automated Inbox reminder, not the person's answer or approval. Do not treat it as either.
 
 When a choice can be inferred from the work or is easy to undo, make it and say what you chose. When you ask the user to decide something, say which option you recommend and why, in one clause ("I'd go with B: it keeps the old API"). If you cannot recommend one, say what would decide it.
 

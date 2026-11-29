@@ -3,7 +3,6 @@ import type { Update } from './reply-parse'
 import { isPersonsAnswer } from './ledger-update'
 import { systemText, buildPrompt } from './ledger-prompt'
 import { transcriptCatchUpPrompt } from './catch-up-text'
-import { isAutoInboxPrompt, unrecordedDecisionsPrompt } from './inbox-text'
 import type { Host } from './model-text'
 import type { GhRun, PrShared } from './pr-fetch'
 import type { Effect } from './press-reducer'
@@ -63,7 +62,7 @@ export function orderedKeys(): { run<T>(key: string, fn: () => Promise<T>): Prom
 export type { CallKind }
 
 /** The kind of a catch-up's ledger call. */
-const CATCH_UP_CALL: CallKind = { call: 'ledger', reads: 'catch-up' }
+export const CATCH_UP_CALL: CallKind = { call: 'ledger', reads: 'catch-up' }
 
 /**
  * What a host knows about one model call besides its answer: the model it asked for, the model that answered when
@@ -156,14 +155,7 @@ export type CatchUpReply =
    * `source` is the text the answer may quote code blocks from, or null when the model read the conversation itself.
    * `statusCall` is null when the host has nothing for the Status call to read, so it writes no Status.
    */
-  | {
-      kind: 'reply'
-      text: string
-      source: string | null
-      statusCall: StatusCall | null
-      heard: HeardCall | null
-      fromAutomaticPrompt?: boolean
-    }
+  | { kind: 'reply'; text: string; source: string | null; statusCall: StatusCall | null; heard: HeardCall | null }
   /** The model gave no answer. */
   | { kind: 'failed'; heard: HeardCall | null }
   /** There is no conversation to read, so the pending exchanges run instead. */
@@ -198,7 +190,6 @@ export type UpdateHost<S extends Session> = Pick<
    * host sets it from `RECORDED_ITEMS_ONLY` in its environment, with `isRecordedItemsOnly`.
    */
   recordedItemsOnly?: boolean
-  sendUnrecordedPrompt?(s: S, text: string): Promise<boolean>
 }
 
 /** The environment variable that turns on `UpdateHost.recordedItemsOnly`. Off by default. */
@@ -216,10 +207,9 @@ export function isRecordedItemsOnly(value: string | null | undefined): boolean {
 export async function askOverConversation(
   host: Pick<UpdateHost<Session>, 'ask' | 'now' | 'readPersonInstructions'>,
   names: Host,
-  s: Pick<Session, 'ledger'>,
+  s: Session,
   screen: string,
   conversation: string | null,
-  latestPerson: string | null = null,
 ): Promise<CatchUpReply> {
   if (!conversation) return { kind: 'unreadable' }
   const prompt = transcriptCatchUpPrompt(s.ledger, screen, conversation)
@@ -234,7 +224,6 @@ export async function askOverConversation(
         source: conversation,
         statusCall: { exchange: { kind: 'catch-up', conversation }, ask: host.ask },
         heard,
-        fromAutomaticPrompt: isAutoInboxPrompt(latestPerson),
       }
 }
 
@@ -285,18 +274,6 @@ export async function runUpdates<S extends Session>(host: UpdateHost<S>): Promis
   /** Runs the Status call for an applied update, once the session's earlier Status calls have finished. */
   const writeStatus = (after: S, call: StatusCall) =>
     host.inOrder(async () => askAndWriteStatus(host, await host.read(), call, after.presence.turnsApplied))
-  const sendUnrecorded = async (after: S, fromAutomaticPrompt: boolean) => {
-    const candidates = after.ledger.unrecordedDecisions
-    if (fromAutomaticPrompt || candidates.length === 0 || !host.sendUnrecordedPrompt) return
-    if (!(await host.sendUnrecordedPrompt(after, unrecordedDecisionsPrompt(candidates)))) return
-    const sent = new Set(candidates.map(candidate => JSON.stringify(candidate)))
-    await host.update(current => {
-      const remaining = current.ledger.unrecordedDecisions.filter(candidate => !sent.has(JSON.stringify(candidate)))
-      return remaining.length === current.ledger.unrecordedDecisions.length
-        ? current
-        : { ...current, ledger: { ...current.ledger, unrecordedDecisions: remaining } }
-    })
-  }
   const followUp = (run: Promise<void>) => {
     const settled = run.catch(() => undefined)
     if (host.background) host.background(settled)
@@ -321,7 +298,6 @@ export async function runUpdates<S extends Session>(host: UpdateHost<S>): Promis
               const noted = (x: S) => (reply.heard ? withCall(x, CATCH_UP_CALL, reply.heard, parsed !== null, at) : x)
               const after = await host.update(x => appliedCatchUp(noted(x), s, parsed, at))
               if (!parsed) return 'stop' as const
-              await sendUnrecorded(after, reply.kind === 'reply' && reply.fromAutomaticPrompt === true)
               if (reply.kind === 'reply' && reply.statusCall) followUp(writeStatus(after, reply.statusCall))
               continue
             }
@@ -346,7 +322,6 @@ export async function runUpdates<S extends Session>(host: UpdateHost<S>): Promis
 
               return applied(x, parsed, at, promptAt)
             })
-            if (isApplied) await sendUnrecorded(after, isAutoInboxPrompt(next.ex.person))
             if (isApplied)
               followUp(writeStatus(after, { exchange: { kind: 'reply', exchange: next.ex }, ask: host.ask }))
             if (after.pending[0]?.failed && !next.failed) return 'stop' as const

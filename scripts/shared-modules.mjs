@@ -17,7 +17,6 @@ export const SHARED = [
   'help',
   'herdr',
   'herdr-app',
-  'herdr-prompt',
   'herdr-ask',
   'herdr-install',
   'herdr-open',

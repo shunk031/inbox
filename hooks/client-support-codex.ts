@@ -41,7 +41,6 @@ export const CODEX_SUPPORT: ClientSupport['support'] = {
   'meta-active-items': { kind: 'full' },
   'meta-default-feed': { kind: 'full' },
   'untracked-work-warning': { kind: 'full' },
-  'unrecorded-prompt': { kind: 'full' },
   'prs-empty-hint': {
     kind: 'different',
     reason: 'The Codex app calls a conversation a chat, so its hint says chat where the mod says session.',
@@ -195,7 +194,7 @@ export const CODEX_SUPPORT: ClientSupport['support'] = {
     reason: 'Codex keeps finished Timeline roots inline while the terminal look ships the fold first.',
   },
   'stop-question-guard': {
-    kind: 'different',
-    reason: 'Codex runs its ledger update in a separate process; same-turn feedback needs a request and response path.',
+    kind: 'unsupported',
+    reason: 'This guard runs in the Claude Code mod Stop hook; Codex uses a separate hook host.',
   },
 }

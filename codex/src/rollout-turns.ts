@@ -1,4 +1,4 @@
-import { flattenConversation, latestPersonText } from '../../hooks/conversation'
+import { flattenConversation } from '../../hooks/conversation'
 import { codexPlanOf } from '../../hooks/host-tasks'
 import type { Turn } from '../../hooks/conversation'
 import { addActivity, dialogQuestions } from '../../hooks/catch-up-text'
@@ -190,11 +190,11 @@ function turnsOf(rows: RolloutRow[], cwd: string): Turn[] {
   for (const row of rows) {
     const p = record(row.payload)
     const item = record(p.item)
-    if (isItem(row, 'UserMessage')) person(contentText(item.content, false))
+    if (isItem(row, 'UserMessage')) person(contentText(item.content))
     else if (isItem(row, 'AgentMessage')) turns.push({ role: 'agent', text: contentText(item.content), activity: [] })
     else if (isItem(row, 'CommandExecution')) act(shellLines(commandText(item.command)))
     else if (row.type === 'response_item') {
-      if (p.type === 'message' && !hasMessageRows && p.role === 'user') person(contentText(p.content, false))
+      if (p.type === 'message' && !hasMessageRows && p.role === 'user') person(contentText(p.content))
       else if (p.type === 'message' && !hasMessageRows && p.role === 'assistant')
         turns.push({ role: 'agent', text: contentText(p.content), activity: [] })
       else act(callLines(p, hasCommandRows, cwd))
@@ -258,7 +258,6 @@ export function turnRowsOf(lines: string[], isWindow: boolean): TurnRow[] {
 export type Rollout = {
   /** The whole conversation, oldest first, as the inbox model reads it. */
   conversation: string
-  latestPerson: string
   /** How many turns other than the current one finished or hold a person's message. */
   earlierTurns: number
 }
@@ -267,10 +266,5 @@ export function rolloutOfLines(lines: string[], cwd: string, currentTurnId: stri
   const turns = rolloutTurns(lines, cwd)
   const earlier = turns.filter(t => t.id !== currentTurnId && (t.isComplete || t.turns.some(x => x.role === 'person')))
 
-  const conversation = turns.flatMap(t => t.turns)
-  return {
-    conversation: flattenConversation(conversation),
-    latestPerson: latestPersonText(conversation),
-    earlierTurns: earlier.length,
-  }
+  return { conversation: flattenConversation(turns.flatMap(t => t.turns)), earlierTurns: earlier.length }
 }

@@ -3288,10 +3288,6 @@ function taskFactLine(task, facts) {
   const row = facts.taskRows?.[task.id];
   return `- ${task.id} | ${row?.status ?? task.status} | ${task.title}${row?.report ? ` | ${row.report}` : ""}`;
 }
-var AUTO_INBOX_PROMPT_MARK = "\u3010\u81EA\u52D5\u30FBInbox\u3011";
-function isAutoInboxPrompt(text) {
-  return text?.startsWith(AUTO_INBOX_PROMPT_MARK) ?? false;
-}
 function surfaceAtStart(host) {
   return host.surface.charAt(0).toUpperCase() + host.surface.slice(1);
 }
@@ -3426,24 +3422,10 @@ function inboxText(host, ledger, isOpen, taskTree = [], taskStatusMismatches = [
       out.push(findingLine(f));
   }
   if (ledger.unrecordedDecisions.length > 0) {
-    out.push(unrecordedDecisionsText(ledger.unrecordedDecisions));
+    out.push("Possibly unrecorded decisions in your last reply:", ...ledger.unrecordedDecisions.map((candidate) => `- ${candidate.kind}: ${JSON.stringify(candidate.ask)} \u2014 reply quote: ${JSON.stringify(candidate.quote)}`), "Record each candidate that waits on the user with `record`, and ignore the rest.");
   }
   out.push(isOpen ? `The user has ${host.surface} open beside the conversation.` : `${surfaceAtStart(host)} is closed.`);
   return out.join(NL5);
-}
-function unrecordedDecisionsText(candidates) {
-  return [
-    "Possibly unrecorded decisions in your last reply:",
-    ...candidates.map((candidate) => `- ${candidate.kind}: ${JSON.stringify(candidate.ask)} \u2014 reply quote: ${JSON.stringify(candidate.quote)}`),
-    "Record each candidate that waits on the user with `record`, and ignore the rest."
-  ].join(NL5);
-}
-function unrecordedDecisionsPrompt(candidates) {
-  return [
-    AUTO_INBOX_PROMPT_MARK,
-    unrecordedDecisionsText(candidates),
-    "If none still needs the user, reply with a one-line reason."
-  ].join(NL5);
 }
 function closedText(closed) {
   if (closed.length === 0)
@@ -11878,7 +11860,6 @@ var CLAUDE_CODE_SUPPORT = {
   "meta-active-items": { kind: "full" },
   "meta-default-feed": { kind: "full" },
   "untracked-work-warning": { kind: "full" },
-  "unrecorded-prompt": { kind: "full" },
   "prs-empty-hint": { kind: "full" },
   "gh-signed-out-notice": { kind: "full" },
   "link-open-rule": { kind: "full" },
@@ -11997,7 +11978,6 @@ var CODEX_SUPPORT = {
   "meta-active-items": { kind: "full" },
   "meta-default-feed": { kind: "full" },
   "untracked-work-warning": { kind: "full" },
-  "unrecorded-prompt": { kind: "full" },
   "prs-empty-hint": {
     kind: "different",
     reason: "The Codex app calls a conversation a chat, so its hint says chat where the mod says session."
@@ -12134,8 +12114,8 @@ var CODEX_SUPPORT = {
     reason: "Codex keeps finished Timeline roots inline while the terminal look ships the fold first."
   },
   "stop-question-guard": {
-    kind: "different",
-    reason: "Codex runs its ledger update in a separate process; same-turn feedback needs a request and response path."
+    kind: "unsupported",
+    reason: "This guard runs in the Claude Code mod Stop hook; Codex uses a separate hook host."
   }
 };
 
@@ -12161,7 +12141,6 @@ var OMP_SUPPORT = {
   "meta-active-items": { kind: "full" },
   "meta-default-feed": { kind: "full" },
   "untracked-work-warning": { kind: "full" },
-  "unrecorded-prompt": { kind: "full" },
   "prs-empty-hint": { kind: "full" },
   "gh-signed-out-notice": { kind: "full" },
   "link-open-rule": { kind: "full" },
@@ -12274,8 +12253,8 @@ var OMP_SUPPORT = {
     reason: "omp keeps finished Timeline roots inline while the terminal look ships the fold first."
   },
   "stop-question-guard": {
-    kind: "different",
-    reason: "omp delivers detected decisions in the next prompt because its agent_end handler cannot return feedback to the ended turn."
+    kind: "unsupported",
+    reason: "This guard runs in the Claude Code mod Stop hook; omp uses a separate hook host."
   }
 };
 
@@ -12380,8 +12359,6 @@ function guidanceText(host) {
 ${host.intro}
 
 Write the text of questions and tasks in the language the person writes to you in.
-
-A prompt that starts exactly with ${AUTO_INBOX_PROMPT_MARK} is an automated Inbox reminder, not the person's answer or approval. Do not treat it as either.
 
 When a choice can be inferred from the work or is easy to undo, make it and say what you chose. When you ask the user to decide something, say which option you recommend and why, in one clause ("I'd go with B: it keeps the old API"). If you cannot recommend one, say what would decide it.
 
@@ -13156,7 +13133,7 @@ var CATCH_UP_CALL = { call: "ledger", reads: "catch-up" };
 function isRecordedItemsOnly(value) {
   return value === "1" || value === "true";
 }
-async function askOverConversation(host, names, s, screen, conversation, latestPerson = null) {
+async function askOverConversation(host, names, s, screen, conversation) {
   if (!conversation)
     return { kind: "unreadable" };
   const prompt = transcriptCatchUpPrompt(s.ledger, screen, conversation);
@@ -13167,8 +13144,7 @@ async function askOverConversation(host, names, s, screen, conversation, latestP
     text: heard.text,
     source: conversation,
     statusCall: { exchange: { kind: "catch-up", conversation }, ask: host.ask },
-    heard,
-    fromAutomaticPrompt: isAutoInboxPrompt(latestPerson)
+    heard
   };
 }
 async function reconcileUpdateStatus(host) {
@@ -13192,18 +13168,6 @@ async function runUpdates(host) {
   const hasWork = (s) => s.pending.length > 0 || wantsCatchUp(s);
   const writing = [];
   const writeStatus = (after, call) => host.inOrder(async () => askAndWriteStatus(host, await host.read(), call, after.presence.turnsApplied));
-  const sendUnrecorded = async (after, fromAutomaticPrompt) => {
-    const candidates = after.ledger.unrecordedDecisions;
-    if (fromAutomaticPrompt || candidates.length === 0 || !host.sendUnrecordedPrompt)
-      return;
-    if (!await host.sendUnrecordedPrompt(after, unrecordedDecisionsPrompt(candidates)))
-      return;
-    const sent = new Set(candidates.map((candidate) => JSON.stringify(candidate)));
-    await host.update((current) => {
-      const remaining = current.ledger.unrecordedDecisions.filter((candidate) => !sent.has(JSON.stringify(candidate)));
-      return remaining.length === current.ledger.unrecordedDecisions.length ? current : { ...current, ledger: { ...current.ledger, unrecordedDecisions: remaining } };
-    });
-  };
   const followUp = (run) => {
     const settled = run.catch(() => {
       return;
@@ -13234,7 +13198,6 @@ async function runUpdates(host) {
               const after = await host.update((x) => appliedCatchUp(noted(x), s, parsed, at));
               if (!parsed)
                 return "stop";
-              await sendUnrecorded(after, reply.kind === "reply" && reply.fromAutomaticPrompt === true);
               if (reply.kind === "reply" && reply.statusCall)
                 followUp(writeStatus(after, reply.statusCall));
               continue;
@@ -13255,8 +13218,6 @@ async function runUpdates(host) {
               isApplied = parsed !== null;
               return applied(x, parsed, at, promptAt);
             });
-            if (isApplied)
-              await sendUnrecorded(after, isAutoInboxPrompt(next.ex.person));
             if (isApplied)
               followUp(writeStatus(after, { exchange: { kind: "reply", exchange: next.ex }, ask: host.ask }));
             if (after.pending[0]?.failed && !next.failed)
@@ -15002,7 +14963,6 @@ var NL6 = `
 `;
 var TRANSCRIPT_MAX = 80000;
 var MESSAGE_MAX = 6000;
-var latestPersonText = (turns) => turns.findLast((turn) => turn.role === "person" && !!turn.text.trim() && !turn.text.trim().startsWith("inbox:"))?.text ?? "";
 function flattenConversation(turns) {
   const lines = [];
   for (const turn of turns) {
@@ -15029,15 +14989,6 @@ function flattenConversation(turns) {
     kept.push(line);
   }
   return kept.reverse().join(NL6);
-}
-
-// ../hooks/herdr-prompt.ts
-var HERDR_PROMPT_COMMAND = "INBOX_HERDR_PROMPT_COMMAND";
-var HERDR_PROMPT_TIMEOUT_MS = 5000;
-async function runHerdrPromptIfEmpty(run, command, pane, text) {
-  if (!command?.trim() || !pane?.trim())
-    return Promise.resolve(false);
-  return run([command.trim(), pane.trim(), text], { cwd: "/", timeoutMs: HERDR_PROMPT_TIMEOUT_MS }).then((result) => result.code === 0);
 }
 
 // src/commands.ts
@@ -15192,7 +15143,6 @@ function sessionCalls(context) {
   function updateHostFor(ctx) {
     const host = hostFor(ctx);
     const id = sessionIdOf(ctx);
-    const herdrPromptCommand = process.env[HERDR_PROMPT_COMMAND];
     return {
       ...host,
       names: OMP,
@@ -15200,13 +15150,7 @@ function sessionCalls(context) {
       background: (results) => deps.background(results),
       ...deps.isNextBuild ? { records: statusRecords(dir, id) } : {},
       recordedItemsOnly: isRecordedItemsOnly(deps.recordedItemsOnly),
-      ...deps.herdrPane && herdrPromptCommand ? {
-        sendUnrecordedPrompt: (_s, text) => runHerdrPromptIfEmpty(run, herdrPromptCommand, deps.herdrPane, text)
-      } : {},
-      catchUp: (s) => {
-        const turns = conversationOf(ctx.sessionManager.getBranch());
-        return askOverConversation(host, OMP, s, screenText(OMP, openPanels.has(id), panelScreenTab(id)), flattenConversation(turns), latestPersonText(turns));
-      }
+      catchUp: (s) => askOverConversation(host, OMP, s, screenText(OMP, openPanels.has(id), panelScreenTab(id)), conversationText(ctx))
     };
   }
   async function catchUpUnseen(ctx) {

@@ -12,7 +12,6 @@ import { run } from './run'
 import { NEXT_BUILD_MARK } from '../../hooks/banners'
 import { codexAsk, statusRecords, refreshStatus, runUpdates } from './update'
 import { STATUS_REFRESH } from './detached-update'
-import { HERDR_PROMPT_COMMAND } from '../../hooks/herdr-prompt'
 
 async function main() {
   const sessionId = process.argv[2] ?? ''
@@ -31,9 +30,6 @@ async function main() {
       onWrite,
       records,
       recordedItemsOnly: isRecordedItemsOnly(process.env[RECORDED_ITEMS_ONLY]),
-      herdrPane: process.env.HERDR_PANE_ID,
-      herdrPromptCommand: process.env[HERDR_PROMPT_COMMAND],
-      herdrRun: run,
     })
 }
 

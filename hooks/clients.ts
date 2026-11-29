@@ -29,7 +29,6 @@ export type FeatureId =
   | 'meta-active-items'
   | 'meta-default-feed'
   | 'untracked-work-warning'
-  | 'unrecorded-prompt'
   | 'prs-empty-hint'
   | 'gh-signed-out-notice'
   | 'link-open-rule'

@@ -39,7 +39,6 @@ import { CODEX } from './texts'
 import { readRollout, withCurrentRollout } from './transcript'
 import type { RunWithInput } from './run'
 import { diagnosticLines } from './diagnostics'
-import { runHerdrPromptIfEmpty } from '../../hooks/herdr-prompt'
 
 /** The Codex inbox model is gpt-6-luna at low reasoning effort; it once closed a finding the reply only mentioned. */
 export const MODEL = 'gpt-6-luna'
@@ -258,9 +257,6 @@ type RunUpdateOptions = {
   records?: StatusRecords
   recordedItemsOnly?: boolean
   readPersonInstructions?: () => Promise<string | null>
-  herdrPane?: string
-  herdrPromptCommand?: string
-  herdrRun?: RunWithInput
 }
 
 export const runUpdates = (
@@ -280,13 +276,10 @@ export const runUpdates = (
     records,
     recordedItemsOnly = false,
     readPersonInstructions = () => readInboxInstructions(process.env),
-    herdrPane,
-    herdrPromptCommand,
-    herdrRun,
   } = options
   const store = codexStore(dir, sessionId, now, onWrite)
 
-  return runSessionUpdates<SessionState>({
+  return runSessionUpdates({
     ...store,
     ask,
     readPersonInstructions,
@@ -294,23 +287,16 @@ export const runUpdates = (
     inOrder: inOrderFor(dir, sessionId),
     records,
     recordedItemsOnly,
-    ...(herdrPane && herdrPromptCommand && herdrRun
-      ? {
-          sendUnrecordedPrompt: (_s, text) => runHerdrPromptIfEmpty(herdrRun, herdrPromptCommand, herdrPane, text),
-        }
-      : {}),
     catchUp: async s => {
       const isMoved = (await withCurrentRollout(s)) !== s
       const path = isMoved ? (await store.update(withCurrentRollout)).transcriptPath : s.transcriptPath
 
-      const rollout = await readRollout(path, s.root)
       return askOverConversation(
         { ask, now: store.now, readPersonInstructions },
         CODEX,
         s,
         screenText(CODEX, isTabOpen(s, now()), screenTabOf(s.shownTab)),
-        rollout?.conversation ?? null,
-        rollout?.latestPerson ?? null,
+        (await readRollout(path, s.root))?.conversation ?? null,
       )
     },
   })

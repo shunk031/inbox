@@ -63,15 +63,18 @@ import {
   taskNotice,
   waitsOnDelegate,
 } from './children'
-import { askOverConversation, isRecordedItemsOnly, runUpdates } from './session-host'
-import type { Ask, CatchUpReply, SessionHost } from './session-host'
+import { CATCH_UP_CALL, runUpdates } from './session-host'
+import { heardCall } from './call-record'
+import { isRecordedItemsOnly } from './session-host'
 import { fetchPrs as fetchSessionPrs, fetchTaskOwnerFacts, isPrFetchDue, taskPrUrls } from './host-prs'
-import { tabPrs, type FetchAsk } from './pr-fetch'
+import { tabPrs } from './pr-fetch'
+import type { FetchAsk } from './pr-fetch'
 import { prSharedStore } from './mod-pr-shared'
 import { refreshStatus, type StatusCall, type StatusRecords, type RecordFiles } from './status-records'
 import { upgradedTimelineDetailOpen, upgradedTimelineFolded, upgradedTimelineSelection } from './timeline-state'
 import { startPress, wakeAfterSettle as wakeSessionAfterSettle } from './host-press'
 import { abortAnswerPressWaits, releaseAnswerInPress, retryDeferredAnswers, withAnswerPressWait } from './held-sends'
+import type { Ask, CatchUpReply, SessionHost } from './session-host'
 import { callReport, MODEL } from './inbox-model'
 import { demoView, isDemoCopy } from './demo'
 import { claudeTasksAfter } from './host-tasks'
@@ -86,14 +89,9 @@ import { FEED_POLL_MS, startModFeed } from './mod-feed'
 import { tasksRunBy } from './reply-parse'
 import { CLAUDE_CODE, guidedCloseDescription } from './model-text'
 import { tasksDescription } from './tool-descriptions'
-import {
-  isAutoInboxPrompt,
-  statusCarryTextForSession,
-  screenText,
-  unrecordedDecisionsText,
-  type ScreenTab,
-} from './inbox-text'
-import { catchUpPrompt, dialogActivity, dialogQuestions, toolActivity } from './catch-up-text'
+import { statusCarryTextForSession, screenText, type ScreenTab } from './inbox-text'
+import { catchUpPrompt, dialogActivity, dialogQuestions, toolActivity, transcriptCatchUpPrompt } from './catch-up-text'
+import { systemText } from './ledger-prompt'
 import { readInboxInstructions } from './mod-instructions'
 import {
   commandRowLine,
@@ -108,7 +106,7 @@ import {
   stopKindOf,
   stopOfMessage,
   TASKS_TOOL,
-  transcriptAndLatestPerson,
+  transcriptText,
   TURN_BOX_TOOL,
   turnBoxText,
 } from './claude'
@@ -123,7 +121,6 @@ import {
   startInHerdr,
   askHerdrModAgain,
   openInHerdr,
-  p,
   publishToHerdr,
   type HerdrCalls,
 } from './mod-herdr'
@@ -165,7 +162,8 @@ import {
   type Holds,
 } from './timing'
 import { helpKeys, UNDO_KEY } from './help'
-import { agentTools, type AgentTool } from './tools'
+import { agentTools } from './tools'
+import type { AgentTool } from './tools'
 import {
   ARRIVAL_TABS,
   closedGroups,
@@ -303,6 +301,7 @@ import { paneTimeline } from './pane-timeline'
 import { paneHelp } from './pane-help'
 import { adjustScroll, clearDocument, documentActions, scrollBy } from './pane-document'
 import { foldOf, upgradedUnfolded, withFold } from './fold-keys'
+
 function later($: EngineInterface, ms: number, run: () => unknown) {
   return $.clock.after(ms, () => void Promise.resolve(run()).catch(() => undefined))
 }
@@ -313,10 +312,12 @@ function documentFile($: EngineInterface) {
     path => $.fs.read(path, { as: 'bytes' }),
   )
 }
+
 const TAB = atom({ plugin: 'inbox', key: 'tab' } as const, 'needsYou' as Tab)
 /** Page state hides row tabs. */
 const PAGE = atom({ plugin: 'inbox', key: 'page' } as const, null as PageTab | null)
 const SELECTION = atom({ plugin: 'inbox', key: 'selection' } as const, NO_SELECTION)
+/** Status row id whose keys work. */
 const STATUS_SELECTION = atom({ plugin: 'inbox', key: 'statusSelection' } as const, null as string | null)
 const TIMELINE_SELECTION = atom({ plugin: 'inbox', key: 'timelineSelection' } as const, null as string | null)
 const TIMELINE_DETAIL_OPEN = atom({ plugin: 'inbox', key: 'timelineDetailOpen' } as const, false)
@@ -325,6 +326,7 @@ const DIALOGS = atom({ plugin: 'inbox', key: 'dialogs' } as const, [] as Dialog[
 const TYPING = atom({ plugin: 'inbox', key: 'typing' } as const, null as string | null)
 const DRAFTS = atom({ plugin: 'inbox', key: 'drafts' } as const, {} as Record<string, Draft>)
 const DISCARDED = atom({ plugin: 'inbox', key: 'discarded' } as const, {} as Record<string, number>)
+/** Null while the pane is closed. */
 const SHOWN = atom({ plugin: 'inbox', key: 'shown' } as const, null as Shown | null)
 const NOTES = atom({ plugin: 'inbox', key: 'notes' } as const, {} as Record<string, RowNote>)
 const REDRAW = atom({ plugin: 'inbox', key: 'redraw' } as const, 0)
@@ -350,10 +352,13 @@ const PERSON_LINES = atom({ plugin: 'inbox', key: 'personLines' } as const, {} a
 let taskProjection: ModTaskProjection | null = null
 let lastTaskReportQueue = ''
 const PANE = 'inbox'
+
+/** Adds the person's words to the turn, as a shell command does. */
 function notePerson($: EngineInterface, line: string) {
   return commit($, currentOwner(), s => withPersonLine(s, line))
 }
 
+/** Notes the main agent's activity, and runs the Status call when the running turn is due one. */
 async function noteActivity($: EngineInterface, line: string) {
   const owner = currentOwner()
   const now = await $.clock.now()
@@ -372,10 +377,12 @@ async function noteActivity($: EngineInterface, line: string) {
       records: recordsOf($, owner),
     })
 }
+
 async function syncTheme($: EngineInterface) {
   const theme = (await $.config.list().catch(() => [])).find(row => row.key === 'theme')?.value
   await update($, THEME, () => (typeof theme === 'string' ? theme : ''))
 }
+
 function herdrCalls($: EngineInterface): HerdrCalls {
   return {
     run: processRun($),
@@ -385,7 +392,6 @@ function herdrCalls($: EngineInterface): HerdrCalls {
         $.env.get('HC_TERMINAL_ID'),
         $.env.get('HERDR_APP_HOME'),
         $.env.get('HOME'),
-        $.env.get('INBOX_HERDR_PROMPT_COMMAND'),
       ]),
     write: (path, text) => $.fs.write(path, text),
     read: path => $.fs.read(path),
@@ -409,6 +415,7 @@ function publishStatus($: EngineInterface, isEnding = false): Promise<boolean> {
     return { id: conversation.id, root, session, dialogs, isUnread: unreadable === conversation.id }
   })
 }
+
 async function herdrPress($: EngineInterface, id: string, f: HerdrFile) {
   if (id !== conversation.id) return false
   await applyHerdrFileAndWake(
@@ -421,6 +428,7 @@ async function herdrPress($: EngineInterface, id: string, f: HerdrFile) {
 
   return true
 }
+
 async function setStop($: EngineInterface, stop: Stop | null) {
   if (stop === null && (await read($, SESSION)).stop === null) return
   sessionState.stopGeneration++
@@ -429,14 +437,14 @@ async function setStop($: EngineInterface, stop: Stop | null) {
   void publishStatus($)
 }
 
-/** Sets a stop from the transcript if StopFailure did not run. */
+/** Sets the stop from the error text the transcript ends on, where no StopFailure hook ran. */
 async function setStopFromLastReply($: EngineInterface) {
   const last = (await $.session.messages().catch(() => [])).at(-1)
   const message = last?.role === 'assistant' ? last.text : ''
   await setStop($, { ...stopOfMessage(message), at: await $.clock.now() })
 }
 
-/** Waits for auto mode to settle before showing a permission row. */
+/** Waits for auto mode to settle before showing an ask; PreToolUse-only asks have no row. */
 async function waitForPermission($: EngineInterface, id: string, tool: string, rawInput: unknown) {
   const input = (rawInput ?? {}) as Record<string, unknown>
   const key = callKey(tool, input)
@@ -455,6 +463,7 @@ async function waitForPermission($: EngineInterface, id: string, tool: string, r
   }
 }
 
+/** Ends the wait for a permission row, and closes the row, for a call that has started running. */
 function endWaitFor($: EngineInterface, id: string | undefined) {
   const key = id ? askedCalls.get(id) : undefined
   if (!id || key === undefined) return
@@ -465,6 +474,7 @@ function endWaitFor($: EngineInterface, id: string | undefined) {
     .then(() => closeDialogs($, key))
     .catch(() => undefined)
 }
+
 function redraw($: EngineInterface) {
   return update($, REDRAW, n => n + 1)
 }
@@ -484,10 +494,12 @@ async function resume($: EngineInterface) {
     await redraw($)
   }
 }
+
 async function openDialog($: EngineInterface, dialog: Dialog) {
   await update($, DIALOGS, d => withDialog(d, dialog))
   void publishStatus($)
 }
+
 async function closeDialogs($: EngineInterface, key: string | null) {
   const before = await read($, DIALOGS)
   if (withoutDialog(before, key).length === before.length) return
@@ -502,6 +514,7 @@ async function clearingDialog<T>($: EngineInterface, key: string, run: () => Pro
     await closeDialogs($, key)
   }
 }
+
 // Claude requires engine callbacks, storage and SessionHost in this file.
 
 const OLD_LEDGER = atom({ plugin: 'inbox', key: 'ledger' } as const, EMPTY)
@@ -515,7 +528,7 @@ const OLD_UNTRACKED_SENT = atom(
   [] as { sessionId: string; text: string }[],
 )
 
-/** Merges legacy fields without crediting uncertain sends. */
+/** Merges legacy fields from an older build; uncertain sends cannot credit later presses. */
 async function fromOldFields($: EngineInterface): Promise<Session> {
   const [id, ledger, presence, prViews, stop, lastActions, sent, untracked] = await Promise.all([
     $.session.id(),
@@ -535,6 +548,8 @@ async function fromOldFields($: EngineInterface): Promise<Session> {
 
   return sessionFromOldFields(id, { ledger, presence, prViews, stop, lastActions, sent, untracked })
 }
+
+/** Brings the drawn session to the current shape. */
 async function upgradeDrawn($: EngineInterface): Promise<ModSession> {
   const written = await $.state.get({ plugin: 'inbox', key: 'session' })
   const base = written.value === undefined ? await fromOldFields($) : upgradeSession(written.value as SavedSession)
@@ -589,7 +604,7 @@ async function changeSession(
   throw new Error('The session kept changing under this write.')
 }
 
-/** Services used by `hooks/mod-saves.ts`. */
+/** The store, clock, debug log and running-conversation calls that `hooks/mod-saves.ts` makes. */
 function saveEngine($: EngineInterface): SaveEngine {
   return {
     store: {
@@ -632,6 +647,7 @@ async function askInboxModel(
   report?.(callReport(r))
   return r.isAnswered ? r.text : null
 }
+
 /** The engine lacks file removal, so the mod runs `rm` and `rmdir`. */
 function recordFiles($: EngineInterface): RecordFiles {
   return {
@@ -663,9 +679,11 @@ async function recordsFolder($: EngineInterface): Promise<string | null> {
 
   return config ? `${config}/plugins/data/inbox/overview-calls` : null
 }
+
 function statusRecords($: EngineInterface, folder: string, owner: Owner): StatusRecords {
   return { host: 'claude-code', folder, session: owner.id, files: recordFiles($) }
 }
+
 function commandCalls($: EngineInterface): CommandCalls {
   return {
     root: () => $.session.root(),
@@ -675,6 +693,7 @@ function commandCalls($: EngineInterface): CommandCalls {
     now: () => $.clock.now(),
   }
 }
+
 function processRun($: EngineInterface) {
   return runOf(commandCalls($))
 }
@@ -728,6 +747,7 @@ async function deliver($: EngineInterface, owner: Owner, text: string, deliveryI
 function comparePagePath($: EngineInterface): string {
   return `${$.plugin.root}/hooks/${COMPARE_PAGE_FILE}`
 }
+
 /** The mod host for one conversation. */
 function sessionHost(
   $: EngineInterface,
@@ -779,6 +799,8 @@ function sessionHost(
     newId: () => crypto.randomUUID(),
   }
 }
+
+/** Changes one session's ledger. */
 function commitLedger(
   $: EngineInterface,
   change: (l: Ledger) => Ledger,
@@ -789,6 +811,8 @@ function commitLedger(
     return ledger === s.ledger ? s : { ...s, ledger }
   })
 }
+
+/** Writes a session; drawn writes also refresh Status and new rows. */
 async function commit(
   $: EngineInterface,
   owner: Owner,
@@ -850,7 +874,7 @@ async function redrawAtCompareEnd($: EngineInterface) {
   })
 }
 
-/** Redraws after load and when results or notes settle. */
+/** Redraws after the loaded frame so Undo can animate, and after results or notes settle. */
 async function redrawAfterReload($: EngineInterface) {
   const { lastActions, notes, now } = await drawnState($)
   const times = [
@@ -871,13 +895,14 @@ function catchUpStatus($: EngineInterface, owner: Owner, transcript: string): St
       isCurrent(owner) ? askInboxModel($, prompt, system, 90_000, report) : null,
   }
 }
+
 /** Builds a catch-up answer from a conversation fork or its transcript. */
 async function catchUpReply($: EngineInterface, owner: Owner): Promise<CatchUpReply> {
   if (!isCurrent(owner)) return { kind: 'failed', heard: null }
-  const [{ ledger }, shown, { transcript, latestPerson }] = await Promise.all([
+  const [{ ledger }, shown, transcript] = await Promise.all([
     read($, SESSION),
     screen($),
-    $.session.messages().then(transcriptAndLatestPerson),
+    $.session.messages().then(transcriptText),
   ])
   const statusCall = transcript ? catchUpStatus($, owner, transcript) : null
   const forkedAt = await $.clock.now()
@@ -887,21 +912,13 @@ async function catchUpReply($: EngineInterface, owner: Owner): Promise<CatchUpRe
   // A fork has nothing to read until this process sends its first request,
   // as after a resume. The model then reads the transcript instead, uncached.
   if (!forked.isAnswered && forked.reason === 'nothing-to-fork')
-    return transcriptReply($, owner, ledger, shown, transcript, latestPerson)
+    return transcriptReply($, owner, ledger, shown, transcript)
   const text = forked.isAnswered ? forked.text : null
   const heard = { text, report: callReport(forked), thrown: null, ms: (await $.clock.now()) - forkedAt }
 
-  return text === null
-    ? { kind: 'failed', heard }
-    : {
-        kind: 'reply',
-        text,
-        source: null,
-        statusCall,
-        heard,
-        fromAutomaticPrompt: isAutoInboxPrompt(latestPerson),
-      }
+  return text === null ? { kind: 'failed', heard } : { kind: 'reply', text, source: null, statusCall, heard }
 }
+
 /** Catches up from the transcript when no fork is available. */
 async function transcriptReply(
   $: EngineInterface,
@@ -909,24 +926,20 @@ async function transcriptReply(
   ledger: Ledger,
   shown: string,
   transcript: string | null,
-  latestPerson: string,
 ): Promise<CatchUpReply> {
   if (!transcript) return { kind: 'unreadable' }
-  const host = hostOf($, owner)
-  const reply = await askOverConversation(
-    {
-      ...host,
-      ask: (prompt, system, _kind, report) =>
-        isCurrent(owner) ? askInboxModel($, prompt, system, 90_000, report) : Promise.resolve(null),
-    },
-    CLAUDE_CODE,
-    { ledger },
-    shown,
-    transcript,
-    latestPerson,
-  )
-  return isCurrent(owner) ? reply : { kind: 'failed', heard: null }
+  const statusCall = catchUpStatus($, owner, transcript)
+  const prompt = transcriptCatchUpPrompt(ledger, shown, transcript)
+  const ask: Ask = (p, system, _kind, report) => askInboxModel($, p, system, 90_000, report)
+  const instructions = await readPersonInstructions($)
+  const heard = await heardCall(ask, prompt, systemText(CLAUDE_CODE, instructions), CATCH_UP_CALL, () => $.clock.now())
+  if (!isCurrent(owner)) return { kind: 'failed', heard: null }
+
+  return heard.text === null
+    ? { kind: 'failed', heard }
+    : { kind: 'reply', text: heard.text, source: transcript, statusCall, heard }
 }
+
 /** Marks the ledger behind, then catches up after a load may have missed turns. */
 async function catchUpNow($: EngineInterface) {
   await commit($, currentOwner(), s =>
@@ -935,10 +948,10 @@ async function catchUpNow($: EngineInterface) {
   updateLedger($)
 }
 
-/** Runs queued exchanges in order, catching up after missed turns. */
-function updateLedger($: EngineInterface): Promise<void> {
+/** Runs pending exchanges serially, catching up when a failed update or reload may have lost a turn. */
+function updateLedger($: EngineInterface) {
   const owner = currentOwner()
-  const run = mod.queue.then(async () => {
+  mod.queue = mod.queue.then(async () => {
     if (!isCurrent(owner)) return
     await runUpdates({
       ...hostOf($, owner),
@@ -948,14 +961,11 @@ function updateLedger($: EngineInterface): Promise<void> {
       background: statuses => void statuses,
       records: recordsOf($, owner),
       recordedItemsOnly: mod.recordedItemsOnly,
-      ...(await p(herdrCalls($))),
     })
     if (isCurrent(owner)) void publishStatus($)
   })
   // A rejected link would skip every later update, so the chain swallows it.
-  mod.queue = run.catch(() => undefined)
-
-  return mod.queue
+  mod.queue = mod.queue.catch(() => undefined)
 }
 
 function recordsOf($: EngineInterface, owner: Owner): StatusRecords | undefined {
@@ -975,6 +985,7 @@ function hostOf($: EngineInterface, owner: Owner, surface?: UiPressArgument['sur
     refreshPrs: () => fetchPrs($, true, true),
   })
 }
+
 async function tick($: EngineInterface) {
   const now = await $.clock.now()
   const reportQueue = await readTaskReportQueue($)
@@ -989,6 +1000,7 @@ async function tick($: EngineInterface) {
     await update($, AWAY, a => ({ ...a, isAway: true, minute: Math.floor(now / 60_000) }))
   }
 }
+
 async function appendContext($: EngineInterface, context: string[]) {
   const content = [{ type: 'text' as const, text: context.join('\n\n') }]
   await $.session.append({ message: { type: 'user', content } }).catch(() => undefined)
@@ -1102,7 +1114,7 @@ function openPane($: EngineInterface, isFieldOpen = false) {
   return opened
 }
 
-/** Tracks visible Status without changing demo sessions. */
+/** Tracks the visible Status page; demo sessions do not change the real session's look. */
 async function syncLook($: EngineInterface, isOpen?: boolean) {
   if (await read($, DEMO)) return
   const [page, isPaneOpen, now] = await Promise.all([readPage($), isOpen ?? isPaneShown($), $.clock.now()])
@@ -1111,6 +1123,8 @@ async function syncLook($: EngineInterface, isOpen?: boolean) {
   await commit($, currentOwner(), s => withLook(s, isShown, now, shown)).catch(() => undefined)
   followDelegates($, isShown)
 }
+
+/** Tracks Status delegates. */
 function followDelegates($: EngineInterface, isShown: boolean) {
   followHerdrDelegates(isShown, paneState, herdrCalls($).every, () => {
     const owner = currentOwner()
@@ -1146,11 +1160,13 @@ async function readShownTab($: EngineInterface): Promise<ShownTab> {
 
   return page ?? tab
 }
+
+/** When the pane began showing the tab it shows now. Null while the pane is closed. */
 async function readShownSince($: EngineInterface): Promise<number | null> {
   return (await read($, SHOWN))?.since ?? null
 }
 
-/** Rows held by pending replies and those closed since the tab appeared. */
+/** What the pane holds in place: the rows replies hold, and the rows closed since it showed its tab. */
 async function readHolds($: EngineInterface): Promise<Holds> {
   const [typing, drafts, discarded, shownSince] = await Promise.all([
     read($, TYPING),
@@ -1190,6 +1206,7 @@ async function matchPaneEscape($: EngineInterface) {
   if (!(await $.ui.panes()).some(p => p.id === PANE)) return
   await $.ui.open({ id: PANE, title: 'Inbox', ...(closesOnEscape ? { closeOnEscape: true as const } : {}) })
 }
+
 async function openTopRow($: EngineInterface) {
   const [{ view, lastActions }, tab, unfolded] = await Promise.all([drawnState($), readRowTab($), read($, UNFOLDED)])
   if (tab === null) return
@@ -1209,10 +1226,11 @@ async function showInbox($: EngineInterface, opening: ReturnType<typeof openInHe
 
   return herdr?.text
 }
+
 async function openInbox($: EngineInterface, isDemo: boolean) {
   const opening = isDemo ? null : openInHerdr(herdrCalls($))
   if (opening instanceof Promise && (await opening).isShown) return
-  // Keep a closed pane below 144 columns; Herdr is the exception.
+  // Open before awaiting so a closed pane stays placed below 144 columns; Herdr opening is the exception.
   await openPane($)
   const { view } = await drawnState($)
   if (view.needsYou.count > 0) await writeRowTab($, 'needsYou')
@@ -1221,6 +1239,7 @@ async function openInbox($: EngineInterface, isDemo: boolean) {
   await followNewRows($, true)
   await openTopRow($)
 }
+
 async function sendDraft($: EngineInterface, id: string, surface: UiPressArgument['surface']) {
   await sendTyped($, id, (await read($, DRAFTS))[id]?.text ?? '', surface)
 }
@@ -1230,7 +1249,7 @@ async function sendTyped($: EngineInterface, id: string, text: string, surface: 
   else await focusField($, id)
 }
 
-/** Opens a draft field and binds its keys. */
+/** Opens `id`'s field with its draft, or with `seed` as a fresh one, and gives it the keys. */
 async function startTyping($: EngineInterface, id: string, seed?: string) {
   paneState.focusHint = `type-${id}`
   const now = await $.clock.now()
@@ -1242,6 +1261,7 @@ async function startTyping($: EngineInterface, id: string, seed?: string) {
   await update($, TYPING, () => id)
   await focusField($, id)
 }
+
 async function discardReply($: EngineInterface, id: string) {
   openFields.delete(id)
   const [now, shownSince] = await Promise.all([$.clock.now(), readShownSince($)])
@@ -1260,7 +1280,7 @@ async function focusField($: EngineInterface, id: string) {
     r => r.deny === undefined,
     () => false,
   )
-  // Report when autoFocus kept the keys first.
+  // A deny also comes when the field's `autoFocus` took the keys first, so the pane says whether it has them.
   const isWithoutKeys = !isMoved && (await $.ui.panes()).some(p => p.id === PANE && !p.isFocused)
   if (isWithoutKeys === (paneState.fieldWithoutKeys === id)) return
   paneState.fieldWithoutKeys = isWithoutKeys ? id : null
@@ -1272,10 +1292,12 @@ async function writeRowTab($: EngineInterface, tab: Tab) {
   await Promise.all([update($, TAB, () => tab), update($, PAGE, () => null)])
   await syncShown($)
 }
+
 async function readPage($: EngineInterface): Promise<PageTab | null> {
   const page = await read($, PAGE)
   return page !== null && drawnTabOf(page, mod.isNextBuild, true) === page ? page : null
 }
+
 async function readRowTab($: EngineInterface): Promise<Tab | null> {
   const [page, tab] = await Promise.all([readPage($), read($, TAB)])
   return page === null ? tab : null
@@ -1296,6 +1318,8 @@ async function showTab($: EngineInterface, tab: ShownTab) {
   void syncLook($)
   await scrollToOpenRow($, tab)
 }
+
+/** Marks the fetch before the tab draws, so it can show "Checking for PRs…". */
 async function findPrs($: EngineInterface) {
   if (await read($, DEMO)) return
   await markFetching($, true)
@@ -1313,6 +1337,7 @@ async function select($: EngineInterface, tab: Tab, id: string, index: number, s
   later($, PRESS_GUARD_MS, () => update($, SELECTION, s => ({ ...s })))
   if (scroll) await scrollToRow($, id)
 }
+
 async function scrollToKey(
   $: EngineInterface,
   key: string,
@@ -1335,6 +1360,7 @@ async function selectStatusRow($: EngineInterface, id: string, focusKey?: string
   const isDrawn = await scrollToKey($, `status-${id}`, 'nearest')
   if (isDrawn && focusKey) await $.ui.focus({ requestId: PANE, key: focusKey }).catch(() => {})
 }
+
 async function scrollToRow($: EngineInterface, id: string) {
   await scrollToKey($, `view-${id}`, paneState.isInlinePane ? 'start' : 'nearest')
 }
@@ -1353,6 +1379,7 @@ async function revealPendingUndo($: EngineInterface): Promise<boolean> {
   )
   return scrollToKey($, key, pending.block, () => paneState.pendingUndoScroll === pending && pending.revealUndo, 5)
 }
+
 async function keepUndoVisible($: EngineInterface, key: string, block: UiScrollBlock, at: number, revision: number) {
   if (revision !== paneState.undoScrollRevision) return
   const [tab, selection] = await Promise.all([readRowTab($), read($, SELECTION)])
@@ -1369,6 +1396,7 @@ async function keepUndoVisible($: EngineInterface, key: string, block: UiScrollB
   paneState.pendingUndoScroll = pending
   await revealPendingUndo($)
 }
+
 async function finishPendingUndoScroll($: EngineInterface) {
   const pending = paneState.pendingUndoScroll
   if (!pending) return
@@ -1433,6 +1461,7 @@ async function scrollToOpenRow($: EngineInterface, tab: Tab, surface?: RenderSur
   if (revision !== paneState.undoScrollRevision) return
   await $.ui.scroll({ in: PANE, to: 'start' }).catch(() => undefined)
 }
+
 async function selectClicked($: EngineInterface, id: string) {
   const [{ view, now }, tab, selection, unfolded] = await Promise.all([
     drawnState($),
@@ -1469,6 +1498,7 @@ async function setFold($: EngineInterface, key: string, isUnfolded: unknown) {
 async function setFoldHover($: EngineInterface, key: string, isHover: boolean) {
   if (foldOf(key)) await update($, FOLD_HOVER, hovered => (isHover ? key : hovered === key ? null : hovered))
 }
+
 async function openLeftRows($: EngineInterface) {
   const [{ view, now }, unfolded] = await Promise.all([drawnState($), read($, UNFOLDED)])
   const prViews = openPrViews(view.prs.drawn)
@@ -1490,6 +1520,7 @@ async function openLeftRows($: EngineInterface) {
   })
   if (isMoved) later($, PRESS_GUARD_MS, () => update($, SELECTION, s => ({ ...s })))
 }
+
 async function unlessGuarded($: EngineInterface, rowId: string, press: UiPressArgument, onPress: Action['onPress']) {
   const [selection, tab, now] = await Promise.all([read($, SELECTION), readRowTab($), $.clock.now()])
   const cursor = tab === null ? NO_CURSOR : selection[tab]
@@ -1503,6 +1534,7 @@ async function keepPressedOpen($: EngineInterface, id: string) {
     s[tab].id === null && s[tab].openedAt === 0 ? { ...s, [tab]: { id, index: 0, openedAt: 0 } } : s,
   )
 }
+
 async function jumpTo($: EngineInterface, tab: Tab) {
   cancelUndoScroll()
   await writeRowTab($, tab)
@@ -1569,6 +1601,7 @@ async function followNewRows($: EngineInterface, isOpening = false) {
 async function isPaneShown($: EngineInterface) {
   return (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isShown)
 }
+
 async function isPrsTabShown($: EngineInterface) {
   return (await readRowTab($)) === 'prs' && (await isPaneShown($))
 }
@@ -1579,6 +1612,7 @@ async function shownScreenTab($: EngineInterface): Promise<ScreenTab> {
 
   return screenTabOf(page ?? tab)
 }
+
 async function screen($: EngineInterface) {
   return screenText(CLAUDE_CODE, await isPaneShown($), await shownScreenTab($))
 }
@@ -1591,6 +1625,7 @@ async function closeTasksRunBy($: EngineInterface, command: string) {
     ran.reduce((after, item) => closeItem(after, item.id, { how: 'done', outcome: 'you ran it' }, now), l),
   )
 }
+
 async function linkPrs($: EngineInterface, refs: string[]) {
   if (refs.length === 0) return
   const linked = (await read($, SESSION)).ledger.prs
@@ -1606,7 +1641,7 @@ function markFetching($: EngineInterface, isFetching: boolean) {
   )
 }
 
-/** Serializes PR fetches and keeps queued branch-fetch requests. */
+/** Serializes session PR fetches; queued requests retain whether any needs a branch PR. */
 function fetchPrs($: EngineInterface, findsBranchPr: boolean, isPress = false): Promise<void> {
   const waiting = mod.nextFetch
   if (waiting) {
@@ -1633,11 +1668,12 @@ async function fetchPrsNow($: EngineInterface, ask: FetchAsk) {
     await fetchSessionPrs(hostOf($, owner), ask.findsBranchPr, ask.isPress)
   } finally {
     mod.prFetchEndedAt = await $.clock.now()
-    // Keep fetch state in each saved session.
+    // Fetches run one at a time across conversations, so the drawn session reads whether one still runs.
     await markFetching($, mod.nextFetch !== null)
   }
   void followNewRows($).catch(() => undefined)
 }
+
 async function pollPrs($: EngineInterface) {
   const [away, session, isTabShown, now] = await Promise.all([
     read($, AWAY),
@@ -1656,6 +1692,8 @@ async function pollPrs($: EngineInterface) {
   if (!isPrFetchDue(session, mod.prFetchEndedAt, now, isTabShown)) return
   await fetchPrs($, isTabShown)
 }
+
+/** Settles held Answers and Fixes after Undo, removes dismissed PRs once their rows settle, and sends Done messages. */
 async function wakeAfterSettle($: EngineInterface) {
   await wakeSessionAfterSettle(hostOf($, currentOwner()))
 }
@@ -1671,6 +1709,7 @@ async function wakeForHeldSends($: EngineInterface) {
 function runPress($: EngineInterface, p: RowPress | PrPress, surface: UiPressArgument['surface']) {
   return withAnswerPressWait(p.action, pressRowId(p), signal => runPressNow($, p, surface, signal))
 }
+
 async function runPressNow(
   $: EngineInterface,
   p: RowPress | PrPress,
@@ -1693,7 +1732,7 @@ async function runPressNow(
       ? update($, DRAFTS, d => (d[p.id] ? d : { ...d, [p.id]: { text: p.text, since: draft?.since ?? now } }))
       : undefined
   if (!isPrPress(p) && p.action === 'type') {
-    // A held row uses its draft until its reply is recorded.
+    // A held row stays drawn by its draft's words once its field closes, until the press records its reply.
     await update($, DRAFTS, d => {
       const typed = d[p.id]
       return typed ? { ...d, [p.id]: { ...typed, text: p.text } } : d
@@ -1760,6 +1799,7 @@ async function runPressNow(
   }
   void publishStatus($)
 }
+
 async function undoKeyAfterPress(
   $: EngineInterface,
   p: RowPress | PrPress,
@@ -1788,6 +1828,7 @@ async function shownWaits($: EngineInterface) {
     ids: paneTabRowIds(view, prViews, unfolded)[tab],
   }
 }
+
 async function openAfterClose(
   $: EngineInterface,
   id: string,
@@ -1818,6 +1859,7 @@ async function reopenPressed($: EngineInterface, id: string) {
   if (tab === null) return
   await update($, SELECTION, s => ({ ...s, [tab]: { id, index: s[tab].index, openedAt: 0 } }))
 }
+
 async function selectRestored($: EngineInterface, id: string) {
   const [drawn, unfolded] = await Promise.all([drawnState($), read($, UNFOLDED)])
   const ids = paneTabRowIds(drawn.view, [], unfolded)
@@ -1825,6 +1867,7 @@ async function selectRestored($: EngineInterface, id: string) {
   const index = ids[tab].indexOf(id)
   if (index >= 0) await select($, tab, id, index)
 }
+
 async function runDemoPress(
   $: EngineInterface,
   p: RowPress | PrPress,
@@ -1965,6 +2008,7 @@ function rowKeyActions(
 
   return { keys: keys.map(keyAction), more: more.map(keyAction) }
 }
+
 async function drawnState(
   $: EngineInterface,
 ): Promise<
@@ -2010,6 +2054,7 @@ async function readTaskReportQueue($: EngineInterface): Promise<string> {
     $.fs.read(path),
   )
 }
+
 async function setDemo($: EngineInterface, isShown: boolean, isRecording = false) {
   cancelUndoScroll()
   const now = await $.clock.now()
@@ -2018,12 +2063,14 @@ async function setDemo($: EngineInterface, isShown: boolean, isRecording = false
     update($, DEMO_RECORDING, () => isShown && isRecording),
   ])
   await Promise.all([update($, SELECTION, () => NO_SELECTION), update($, TYPING, () => null)])
-  // The sample starts at now and stays in place.
+  // The sample closes a row as it starts, at `now`, so its showing starts then too and the row stays in place. The
+  // pane shows the sample or opens on it next.
   await syncShown($, { isOpen: true, since: now })
   await syncLook($, true)
   if ((await read($, TAB)) === 'prs') await findPrs($)
   await followNewRows($, true)
 }
+
 function readIsNextBuild($: EngineInterface): Promise<boolean> {
   return $.fs.exists(`${$.plugin.root}/${NEXT_BUILD_MARK}`).catch(() => false)
 }
@@ -2033,6 +2080,8 @@ async function registerInboxCommand($: EngineInterface) {
 
   return $.command.register({ name: 'inbox', description, immediate: true }).catch(() => undefined)
 }
+
+/** Detects Claude Desktop, whose process has an entrypoint but no child-session variable. */
 async function isStartedByDesktopApp($: EngineInterface) {
   const [entrypoint, childSession] = await Promise.all([
     $.env.get('CLAUDE_CODE_ENTRYPOINT'),
@@ -2045,11 +2094,13 @@ async function isStartedByDesktopApp($: EngineInterface) {
 function ensureOn($: EngineInterface): Promise<void> {
   return mod.turningOn ?? (mod.isOn ? Promise.resolve() : turnOn($))
 }
+
 function turnOn($: EngineInterface): Promise<void> {
   return (mod.turningOn ??= initializeInbox($).finally(() => {
     mod.turningOn = null
   }))
 }
+
 async function readVersion($: EngineInterface) {
   try {
     const manifest: unknown = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
@@ -2084,6 +2135,7 @@ function startFeed($: EngineInterface) {
     () => $.session.id(),
   )
 }
+
 async function initializeInbox($: EngineInterface) {
   await Promise.all([
     upgradeState($),
@@ -2150,15 +2202,16 @@ async function prepareConversation(
   if (revision !== sessionState.loadRevision) return
   const applying = sessionState.applyingConversation.then(async () => {
     if (revision !== sessionState.loadRevision) return
-    // Re-read writes made after the initial session read.
+    // A write to a saved session after the read above, such as a refused Done message, is read again.
     const latest = writesAtRead === sessionState.savedWrites ? saved : await readSettled(saveEngine($), id)
-    // New forks inherit the parent's inbox.
+    // A fork continues its parent's inbox, so a new id with no saved state starts from the parent's.
     const parent = latest?.session || !forkedFrom ? null : await readSettled(saveEngine($), forkedFrom)
     await applyConversation($, id, revision, by, sessionRoot, latest, parent?.session)
   })
   sessionState.applyingConversation = applying.catch(() => undefined)
   return applying
 }
+
 async function noteChild(
   $: EngineInterface,
   change: (o: SessionStatus | null, at: number) => SessionStatus | null,
@@ -2172,6 +2225,7 @@ async function noteChild(
 
   return { before, at }
 }
+
 async function noteAgentWork($: EngineInterface, agentId: string) {
   const ref = childRefOf(agentId)
   await noteChild(
@@ -2196,6 +2250,7 @@ async function placeNow($: EngineInterface): Promise<((s: Session) => Session) |
 
   return placeChange(commandCalls($), saved, left, folder)
 }
+
 async function applyConversation(
   $: EngineInterface,
   id: string,
@@ -2223,7 +2278,7 @@ async function applyConversation(
   await syncShown($, { since: loadedAt })
   const turns = await $.session.turns().catch(() => null)
   const cutOff = (s: Session) => statusChanged(cutOffTurn(cutOffUpdate(s)), o => childrenCutOff(o, loadedAt))
-  // Save the new place before its tool fields.
+  // Before notePlace's save, so this conversation is never saved with the previous one's tool fields.
   await replaceDrawn($, s => withLoadedToolFields(cutOff(s), by, saved?.session, parent, turns))
   if (revision !== sessionState.loadRevision) return
   await taskProjection?.exportSnapshot(id, await read($, SESSION))
@@ -2287,6 +2342,7 @@ async function restore($: EngineInterface, saved: SavedRecord) {
     forgetRowState($),
   ])
 }
+
 async function forgetRowState($: EngineInterface) {
   await Promise.all([
     update($, SELECTION, () => NO_SELECTION),
@@ -2329,6 +2385,7 @@ async function readAgain($: EngineInterface) {
   }
   await redrawPane($)
 }
+
 function redrawPane($: EngineInterface) {
   return update($, SELECTION, s => ({ ...s }))
 }
@@ -2416,7 +2473,7 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     if (!mod.isOn) return next(e)
-    // Session ids also catch reloads that skipped SessionStart.
+    // Compare ids on the first prompt when SessionStart was skipped; reloads that ran it already match.
     const sessionId = await $.session.id()
     if (sessionId !== conversation.id) {
       const reason = sessionState.endReason
@@ -2685,49 +2742,9 @@ export const register: Register = on => {
     return r
   })
 
-  on('classic.Stop', async ($, e, next) => {
+  on('classic.Stop', async (_$, e, next) => {
     const r = await next(e)
-    const input = e as { last_assistant_message?: string; stop_hook_active?: boolean; agent_id?: string }
-    const question = questionStopResult(r, input, mod.isOn, sessionState.inboxRecordOrCloseCalled)
-    const reply = turnReply([
-      turnReply(sessionState.stepTexts, input.last_assistant_message ?? ''),
-      sessionState.turnBox ?? '',
-    ])
-    if (
-      !mod.isOn ||
-      !mod.recordedItemsOnly ||
-      input.agent_id ||
-      input.stop_hook_active ||
-      sessionState.inboxRecordOrCloseCalled ||
-      !reply.trim()
-    )
-      return question
-    const [tab, isOpen, state] = await Promise.all([shownScreenTab($), isPaneShown($), read($, SESSION)])
-    const ended = endTurn(CLAUDE_CODE, state, reply, isOpen, { tab })
-    if (
-      state.pending.length ||
-      state.presence.isUpdating ||
-      state.presence.ledgerState !== 'current' ||
-      ended.pending.length === state.pending.length
-    )
-      return question
-    await commit($, currentOwner(), current => ({
-      ...endTurn(CLAUDE_CODE, current, reply, isOpen, { tab }),
-      turn: current.turn,
-    }))
-    sessionState.stopUpdateReply = reply
-    if ((await p(herdrCalls($), () => updateLedger($))).s) return question
-    const finished = await Promise.race([updateLedger($).then(() => true), $.clock.sleep(9_000).then(() => false)])
-    if (!finished) return question
-    const after = await read($, SESSION)
-    if (after.pending.length || !after.ledger.unrecordedDecisions.length) return question
-    const reason = unrecordedDecisionsText(after.ledger.unrecordedDecisions)
-    await commit($, currentOwner(), current => ({ ...current, ledger: { ...current.ledger, unrecordedDecisions: [] } }))
-    sessionState.stopUpdateReply = null
-    sessionState.stepTexts = []
-    const block = (question as { block?: string }).block
-
-    return { ...question, block: block ? `${block}\n\n${reason}` : reason }
+    return questionStopResult(r, e as never, mod.isOn, sessionState.inboxRecordOrCloseCalled)
   })
 
   on('turn.step', async function* (_$, e, next) {
@@ -2775,15 +2792,9 @@ export const register: Register = on => {
       read($, SESSION),
     ])
     const queuesEmptyReply = sessionState.isDialogDismissed
-    const stopUpdateReply = sessionState.stopUpdateReply
     resetTurn()
     await update($, AWAY, a => ({ ...a, lastActiveAt: now }))
-    await commit($, currentOwner(), s => {
-      const ended = endTurn(CLAUDE_CODE, s, reply, isShown, { tab: screenTab, queuesEmptyReply })
-      return stopUpdateReply === reply && ended.pending.length > s.pending.length
-        ? { ...ended, pending: ended.pending.slice(0, -1) }
-        : ended
-    })
+    await commit($, currentOwner(), s => endTurn(CLAUDE_CODE, s, reply, isShown, { tab: screenTab, queuesEmptyReply }))
     updateLedger($)
     const after = await read($, SESSION)
     const linksNewPr = after.ledger.prs.some(ref => !before.ledger.prs.includes(ref))
@@ -2895,7 +2906,7 @@ export const register: Register = on => {
         surface: e.surface,
       })
     else if (e.element.startsWith('links-') && followUp && typeof data?.key === 'string') {
-      // Focus the hint when a Client cannot take focus.
+      // The Client is not a focusable key, so the next drawing moves the focus to the hint, when it is drawn.
       paneState.focusedKey = e.element
       paneState.focusHint = focusHintFor(data.key)
       followUp({
@@ -3146,7 +3157,7 @@ export const register: Register = on => {
       )
     const undoEnd = lastUndoEnd(view)
     if (undoEnd !== null) redrawWhileUndoLasts($, undoEnd)
-    // Re-seed open fields after hot reload.
+    // A hot reload keeps TYPING but empties openFields, so an open field takes its key and seed again here.
     if (typing !== null && !openFields.has(typing)) openFields.set(typing, openedField(typing, drafts[typing]))
     if (e.props.isFocused || typing !== paneState.fieldWithoutKeys) paneState.fieldWithoutKeys = null
     // Escape, or a click outside the pane, closes the field and keeps its draft, as Cancel does.
@@ -3806,7 +3817,7 @@ export const register: Register = on => {
         const focusKey = hint && keys.has(hint) ? hint : null
         paneState.focusedKey = focusKey
         paneState.focusHint = null
-        // Focus again after this hook returns.
+        // After this hook returns, since a focus asked from inside a drawing's own hook cannot wait on it.
         if (focusKey) later($, 0, () => $.ui.focus({ requestId: PANE, key: focusKey }))
       }
     }
