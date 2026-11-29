@@ -81,14 +81,14 @@ test('a normal update skips an automated pending exchange, and catch-up waits fo
   const sent: string[] = []
   const send: Sender = async (_s, text) => (sent.push(text), true)
   await runWithSender(host, send)
-  expect(sent).toHaveLength(0)
   await host.update(s => ({ ...s, presence: { ...s.presence, ledgerState: 'behind' } }))
   const conversation = `Person: ${AUTO_INBOX_PROMPT_MARK}\nAgent: Earlier reminder.\nPerson: I prefer Redis.\nAgent: Redis.`
   const reply = await askOverConversation(host, CLAUDE_CODE, await host.read(), '', conversation, 'I prefer Redis.')
+  await runWithSender(host, send, { catchUp: async () => ({ ...reply, fromAutomaticPrompt: true }) })
+  expect(sent).toHaveLength(0)
+  await host.update(s => ({ ...s, presence: { ...s.presence, ledgerState: 'behind' } }))
   await runWithSender(host, send, { catchUp: async () => reply })
-  expect(sent).toHaveLength(1)
-  expect(sent[0]?.startsWith(`${AUTO_INBOX_PROMPT_MARK}\n`)).toBe(true)
-  expect(sent[0]).toContain('Which cache?')
+  expect(sent).toEqual([expect.stringMatching(/^【自動・Inbox】\n[\s\S]*Which cache/)])
 })
 
 test('a failed sender leaves unrecorded candidates pending', async () => {
@@ -109,7 +109,7 @@ test('a successful sender clears only the candidates it sent', async () => {
     sent = text
     await host.update(s => ({
       ...s,
-      ledger: { ...s.ledger, unrecordedDecisions: [...s.ledger.unrecordedDecisions, later] },
+      ledger: { ...s.ledger, unrecordedDecisions: s.ledger.unrecordedDecisions.concat(later) },
     }))
     return true
   })

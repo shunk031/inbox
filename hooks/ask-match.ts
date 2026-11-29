@@ -1,4 +1,4 @@
-import type { Closed, ClosedFinding, Item } from '../types'
+import type { Closed, ClosedFinding, Item, LastAction } from '../types'
 import type { Update } from './reply-parse'
 import { stem } from './status-limits'
 import { linkLabel } from './inline'
@@ -43,12 +43,28 @@ const QUESTION_WORD = /^\s*(?:what|why|how|which|where|who)\b/i
 
 /**
  * Whether an answer to a question is a question back, which leaves the question open. It ends with a question
- * mark and starts with a question word or names no option, so "Why not Redis?" asks while "Redis?" picks Redis.
+ * mark (ASCII `?` or full-width `？`) and starts with a question word or names no option, so "Why not Redis?" asks
+ * while "Redis?" picks Redis.
  */
 export function isQuestionBack(answer: string, options: string[]): boolean {
   const text = answer.trim()
 
-  return text.endsWith('?') && (QUESTION_WORD.test(text) || recommendedOption(options, text) === null)
+  return /[?？]$/.test(text) && (QUESTION_WORD.test(text) || recommendedOption(options, text) === null)
+}
+
+/**
+ * Whether an open question already received a delivered non-question typed reply that the agent has neither closed
+ * nor updated via `record` since the reply was sent.
+ */
+export function isUnreconciledQuestionReply(
+  item: Pick<Item, 'kind' | 'options' | 'reportedAt'> | undefined,
+  last: Pick<LastAction, 'action' | 'reply' | 'at' | 'delivery'> | undefined,
+): boolean {
+  if (item?.kind !== 'question') return false
+  if (last?.action !== 'type' || !last.reply?.trim() || last.delivery?.state === 'failed') return false
+  if (item.reportedAt !== undefined && item.reportedAt > last.at) return false
+
+  return !isQuestionBack(last.reply, item.options)
 }
 
 const FILLER = new Set([

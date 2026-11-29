@@ -227,7 +227,7 @@ error, a second line says why, with a Resume button after an API error. The
 ChatGPT app has no such line. omp has a line with the same counts. It says
 `/inbox` opens the panel, and it has no stop line.
 
-Inside a Herdr pane, Claude Code, omp and the Codex CLI report to Herdr's sidebar using pane tokens. Set `INBOX_HERDR_PROMPT_COMMAND` to an executable (off by default) that accepts the pane id and prompt text as arguments. It must send only when pane input is empty and return 0 only after submission; other exits leave candidates for the next `inbox:` text. Hosts run it detached with a five-second timeout. Codex forwards the setting to its Inbox MCP server. Claude desktop does not run in a Herdr pane, so it keeps its existing Stop handling.
+Inside a Herdr pane, Claude Code, omp and the Codex CLI report to Herdr's sidebar using pane tokens. Set `INBOX_HERDR_PROMPT_COMMAND` to `herdr-agent-prompt-if-input-empty.py` in your scripts folder (off by default). The command must check that pane input is empty before sending. It takes the pane id and prompt text as arguments and returns 0 only after submission; other exits leave candidates for the next `inbox:` text. Hosts run it detached with a five-second timeout. Codex forwards the setting to its Inbox MCP server. Claude desktop does not run in a Herdr pane, so it keeps its existing Stop handling.
 
 | Token | Holds |
 |---|---|

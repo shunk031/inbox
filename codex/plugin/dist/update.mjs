@@ -211,7 +211,13 @@ function recommendedOption(options, rec) {
 var QUESTION_WORD = /^\s*(?:what|why|how|which|where|who)\b/i;
 function isQuestionBack(answer, options) {
   const text2 = answer.trim();
-  return text2.endsWith("?") && (QUESTION_WORD.test(text2) || recommendedOption(options, text2) === null);
+  return /[?？]$/.test(text2) && (QUESTION_WORD.test(text2) || recommendedOption(options, text2) === null);
+}
+function isUnreconciledQuestionReply(item, last) {
+  if (item?.kind !== "question") return false;
+  if (last?.action !== "type" || !last.reply?.trim() || last.delivery?.state === "failed") return false;
+  if (item.reportedAt !== void 0 && item.reportedAt > last.at) return false;
+  return !isQuestionBack(last.reply, item.options);
 }
 var FILLER = /* @__PURE__ */ new Set([
   "the",
@@ -2406,7 +2412,7 @@ function pressUnderWaySince(f) {
   if (f?.is === "working" || f?.is === "sending") return f.at;
   return f?.is === "local" && f.result.state === "pending" ? f.result.at : null;
 }
-function feedbackOf(id, last, note, turns, now, reportedAt) {
+function feedbackOf(id, last, note, turns, now, reportedAt, keepHandedOff = false) {
   const result = last?.result;
   if (note && now - note.at < SETTLED_MS && note.at >= Math.max(last?.at ?? 0, result?.at ?? 0))
     return { is: "note", note: note.note, at: note.at };
@@ -2426,7 +2432,8 @@ function feedbackOf(id, last, note, turns, now, reportedAt) {
   if (pending === "sending")
     return { is: "sending", label: deliveryLabel("sending", last.text, last.reply), at: last.at };
   if (isUnreported) return { is: "noComparison", at: last.at };
-  if (!isAwaiting && !isPrRowId(id) && isFoldingPress(id, last)) return { is: "stillOpen", at: last.at };
+  if (!isAwaiting && !keepHandedOff && !isPrRowId(id) && isFoldingPress(id, last))
+    return { is: "stillOpen", at: last.at };
   const isHandedStep = last.kind === "handoff" && last.action.startsWith("step-");
   return {
     is: "done",
@@ -2438,7 +2445,7 @@ function feedbackOf(id, last, note, turns, now, reportedAt) {
 }
 function feedbackIn(id, state, last, note, turns, now, reportedAt) {
   if (state.is === "settled") return null;
-  const f = feedbackOf(id, last, note, turns, now, reportedAt);
+  const f = feedbackOf(id, last, note, turns, now, reportedAt, state.is === "handedOff");
   if (state.is !== "held") return f;
   const isFailedReply = f?.is === "notSent" && last?.action === "type" && last.at >= state.at;
   return f?.is === "note" || isFailedReply ? f : { is: "closed", label: state.label, at: state.at };
@@ -3484,7 +3491,8 @@ function inboxView({
         delivery: pendingDeliveryAt(last, now),
         closedAs: "handled"
       };
-    return isHandedOff(last, turns) ? { is: "handedOff" } : { is: "open" };
+    const openItem = ledger.items.find((i) => i.id === id);
+    return isHandedOff(last, turns) || isUnreconciledQuestionReply(openItem, last) ? { is: "handedOff" } : { is: "open" };
   };
   const rowOf = (row) => {
     const state = stateOf(row.id);
