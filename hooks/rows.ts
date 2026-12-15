@@ -164,6 +164,8 @@ export type RowView = {
   contextLine: string | null
   /** What happened before the question, or the missing-background marker for the terminal and desktop looks. */
   contextDisplayLine: string | null
+  /** The previous question, the owner's reply, and what changed, shown before a replacement question. */
+  replacementLine: string | null
 }
 
 export const NO_BACKGROUND_GIVEN = 'No background given'
@@ -175,14 +177,29 @@ export function questionContextOf(item: Pick<Item, 'context'> | null): string {
   return context?.trim() ? context : NO_BACKGROUND_GIVEN
 }
 
+export function replacementLineOf(item: Pick<Item, 'replaced'> | null, now = 0): string | null {
+  const replaced = item?.replaced
+  if (!replaced) return null
+  const replies = replaced.replies
+    .map(reply => `「${clipLabel(reply.text, 120)}」(${ago(Math.max(0, now - reply.at))})`)
+    .join(' / ')
+  return [
+    `前の質問: ${clipLabel(replaced.ask, 100)}`,
+    '前の質問へのあなたの言葉 → 何を変えたか',
+    `${replies} → ${clipLabel(replaced.change, 120)}`,
+  ].join('\n')
+}
+
 /** Only a question has a recorded context line. */
 export function contextLineOf(type: RowView['type'], item: Pick<Item, 'context'> | null): string | null {
-  return type === 'question' ? item?.context || null : null
+  if (type !== 'question') return null
+  return item?.context || null
 }
 
 /** Only a question gets a missing-background marker; tasks and findings do not. */
 export function contextDisplayLineOf(type: RowView['type'], item: Pick<Item, 'context'> | null): string | null {
-  return type === 'question' ? questionContextOf(item) : null
+  if (type !== 'question') return null
+  return item?.context?.trim() ? item.context : NO_BACKGROUND_GIVEN
 }
 
 export function recLineOf(item: Item | null): string | null {
