@@ -1845,15 +1845,23 @@ var ROW_COPY = {
 };
 var NO_BACKGROUND_GIVEN = "No background given";
 var NO_EFFECT_GIVEN = "No effect given";
-function questionContextOf(item) {
-  const context = item?.context;
-  return context?.trim() ? context : NO_BACKGROUND_GIVEN;
+function replacementLineOf(item, now = 0) {
+  const replaced = item?.replaced;
+  if (!replaced) return null;
+  const replies = replaced.replies.map((reply) => `\u300C${clipLabel(reply.text, 120)}\u300D(${ago(Math.max(0, now - reply.at))})`).join(" / ");
+  return [
+    `\u524D\u306E\u8CEA\u554F: ${clipLabel(replaced.ask, 100)}`,
+    "\u524D\u306E\u8CEA\u554F\u3078\u306E\u3042\u306A\u305F\u306E\u8A00\u8449 \u2192 \u4F55\u3092\u5909\u3048\u305F\u304B",
+    `${replies} \u2192 ${clipLabel(replaced.change, 120)}`
+  ].join("\n");
 }
 function contextLineOf(type, item) {
-  return type === "question" ? item?.context || null : null;
+  if (type !== "question") return null;
+  return item?.context || null;
 }
 function contextDisplayLineOf(type, item) {
-  return type === "question" ? questionContextOf(item) : null;
+  if (type !== "question") return null;
+  return item?.context?.trim() ? item.context : NO_BACKGROUND_GIVEN;
 }
 function recLineOf(item) {
   return item?.rec && item.recReason ? `Why ${item.rec}: ${item.recReason}` : null;
@@ -2717,6 +2725,10 @@ var RECORD_SCHEMA = {
     document: {
       type: "string",
       description: "For a Markdown report the user should read in the inbox: its absolute local file path."
+    },
+    replaces: {
+      type: "string",
+      description: "For a replacement question: the close id of the earlier question whose reply and close reason it carries."
     }
   },
   required: ["kind"]
@@ -2731,7 +2743,11 @@ var CLOSE_SCHEMA = {
     },
     reason: {
       type: "string",
-      description: 'Otherwise, why it is closed, in at most 8 words, such as "no longer applies: Inbox kept".'
+      description: "Why this question is closed or what changed, in at most 8 words. Give it even when you also give the user's answer."
+    },
+    reply: {
+      type: "string",
+      description: "When this question responds to the user's latest message, quote their exact words about it. Omit when the message is unrelated."
     }
   },
   required: ["id"]
@@ -3069,7 +3085,8 @@ function inboxView({
       holdsUpLine: held2.length > 0 ? `${HOLDS_UP_TEXT} ${held2.join(", ")}` : null,
       recLine: state.is === "open" ? recLineOf(row.item) : null,
       contextLine: state.is === "open" ? contextLineOf(row.type, row.item) : null,
-      contextDisplayLine: contextDisplayLineOf(row.type, row.item)
+      contextDisplayLine: contextDisplayLineOf(row.type, row.item),
+      replacementLine: replacementLineOf(row.item, now)
     };
   };
   const itemRow = (item) => {
